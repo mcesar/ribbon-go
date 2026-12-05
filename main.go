@@ -19,6 +19,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"math"
 	"os"
 	"os/exec"
@@ -179,47 +180,149 @@ const help = "ribbon - side-by-side diff with IntelliJ-style ribbons (Kitty grap
 
 // Options are the settings from the config file and the command line.
 type Options struct {
-	name             *string
-	ignoreWhitespace bool
-	ignoreComments   bool
-	ignoreImports    bool
-	untracked        bool
-	watch            *time.Duration
-	graphics         *ui.Graphics
-	theme            string
-	context          int
-	positional       []string
+	settings
+	positional []string
 	// patch is a patch to show instead of asking git (from stdin, a .patch file, or as a pager).
 	patch *string
-	// agentContext holds notes from an agent, in Hunk's agent-context format.
-	agentContext *string
-	scrollOff    int
-	wrap         bool
-	layout       ui.LayoutMode
-	// keys from the config file: a key, and the key it acts as.
-	keys [][2]uv.Key
-	// listen is the socket to take commands on (`--listen`); an empty path means the default
-	// one.
-	listen *string
-	// moved shows moved code in its own color.
-	moved bool
-	// recentDays: removed code younger than this many days gets a label.
-	recentDays uint64
-	// coverage is an lcov file, to mark added lines that no test runs; "" to look for one.
-	coverage string
 	// pullRequest is the pull request shown (`ribbon pr`).
 	pullRequest *github.PullRequest
-	// exclude holds paths to leave out, as `exclude` patterns (see `config.Excluded`).
-	exclude []string
+	// Read from the settings: the watch interval, the graphics (nil for auto), the layout,
+	// and the [keys] remaps as a key and the key it acts as.
+	watch    *time.Duration
+	graphics *ui.Graphics
+	layout   ui.LayoutMode
+	keys     [][2]uv.Key
+}
+
+// settings are set by the config file, by their toml names, then by the command line. The
+// command line's other arguments, in order, are for git.
+type settings struct {
+	IgnoreWhitespace bool   `toml:"ignore-all-space" short:"w" long:"ignore-all-space"`
+	IgnoreComments   bool   `toml:"ignore-comments" long:"ignore-comments"`
+	IgnoreImports    bool   `toml:"ignore-imports" long:"ignore-imports"`
+	Untracked        bool   `toml:"untracked" long:"untracked"`
+	Wrap             bool   `toml:"wrap" long:"wrap"`
+	Theme            string `toml:"theme" long:"theme"`
+	Graphics         string `toml:"graphics" long:"graphics"`
+	Layout           string `toml:"layout" long:"layout"`
+	Context          int    `toml:"context" short:"U" long:"context"`
+	ScrollOff        int    `toml:"scroll-off" long:"scroll-off"`
+	// Moved shows moved code in its own color.
+	Moved   bool `toml:"moved"`
+	NoMoved bool `toml:"-" long:"no-moved"`
+	// RecentDays: removed code younger than this many days gets a label.
+	RecentDays int `toml:"recent-days" long:"recent-days"`
+	// Coverage is an lcov file, to mark added lines that no test runs; "" to look for one.
+	Coverage string `toml:"coverage" long:"coverage"`
+	// Exclude holds paths to leave out, as `exclude` patterns (see `config.Excluded`): the
+	// file's, which --no-exclude drops, then the command line's.
+	Exclude     []string `toml:"exclude"`
+	MoreExclude []string `toml:"-" long:"exclude"`
+	NoExclude   bool     `toml:"-" long:"no-exclude"`
+	// Watch reloads on changes, at an interval.
+	Watch onOrValue `toml:"watch" long:"watch" optional:"yes" optional-value:"1s"`
+	// Listen is the socket to take commands on; an empty path means the default one.
+	Listen       onOrValue `toml:"listen" long:"listen" optional:"yes" optional-value:""`
+	Keys         keyTable  `toml:"keys"`
+	Name         *string   `toml:"-" long:"name"`
+	AgentContext *string   `toml:"-" long:"agent-context"`
+	Help         bool      `toml:"-" short:"h" long:"help"`
+	Version      bool      `toml:"-" short:"V" long:"version"`
+}
+
+// onOrValue is a setting that is true, false or a value in the config file, and a flag with
+// an optional value on the command line. It holds the value ("" for true), or nothing when off.
+type onOrValue []string
+
+func (o *onOrValue) UnmarshalFlag(value string) error {
+	*o = onOrValue{value}
+	return nil
+}
+
+func (o *onOrValue) UnmarshalTOML(value any) error {
+	switch v := value.(type) {
+	case bool:
+		*o = nil
+		if v {
+			*o = onOrValue{""}
+		}
+	case string:
+		*o = onOrValue{v}
+	default:
+		return errors.New("must be true, false or a string")
+	}
+	return nil
+}
+
+// keyTable is the [keys] table: a key name, and the name of the key it acts as.
+type keyTable map[string]string
+
+func (k *keyTable) UnmarshalTOML(value any) error {
+	table, ok := value.(map[string]any)
+	*k = keyTable{}
+	for from, to := range table {
+		if (*k)[from], ok = to.(string); !ok {
+			break
+		}
+	}
+	if !ok {
+		return errors.New(`keys must be a table of key names, like [keys] "ctrl-d" = "pagedown"`)
+	}
+	return nil
 }
 
 // clone returns a copy of the options that shares no slices with them.
 func (o *Options) clone() *Options {
 	c := *o
-	c.positional = append([]string(nil), o.positional...)
-	c.keys = append([][2]uv.Key(nil), o.keys...)
-	c.exclude = append([]string(nil), o.exclude...)
+	c.positional = slices.Clone(o.positional)
+	c.keys = slices.Clone(o.keys)
+	c.Exclude = slices.Clone(o.Exclude)
 	return &c
+}
+
+// read reads the settings that need parsing. Errors name the flag when flag is true.
+func (o *Options) read(flag bool) (err error) {
+	named := func(name string, err error) error {
+		if err != nil && flag {
+			return fmt.Errorf("--%s: %w", name, err)
+		}
+		return err
+	}
+	for _, n := range []struct {
+		name  string
+		value int
+	}{{"context", o.Context}, {"scroll-off", o.ScrollOff}, {"recent-days", o.RecentDays}} {
+		if n.value < 0 {
+			return named(n.name, errors.New(n.name+" must be a number"))
+		}
+	}
+	if o.graphics, err = parseGraphics(o.Graphics); err != nil {
+		return named("graphics", err)
+	}
+	if o.layout, err = parseLayout(o.Layout); err != nil {
+		return named("layout", err)
+	}
+	o.watch = nil
+	if len(o.Watch) > 0 {
+		d, err := parseInterval(cmp.Or(o.Watch[0], "1s"))
+		if err != nil {
+			return err
+		}
+		o.watch = &d
+	}
+	o.keys = nil
+	for _, from := range slices.Sorted(maps.Keys(o.Keys)) {
+		fromKey, err := config.ParseKey(from)
+		if err != nil {
+			return err
+		}
+		toKey, err := config.ParseKey(o.Keys[from])
+		if err != nil {
+			return err
+		}
+		o.keys = append(o.keys, [2]uv.Key{fromKey, toKey})
+	}
+	return nil
 }
 
 func parseLayout(text string) (ui.LayoutMode, error) {
@@ -246,176 +349,40 @@ func parseGraphics(text string) (*ui.Graphics, error) {
 	return nil, fmt.Errorf("graphics must be auto, kitty, or blocks, not %s", strconv.Quote(text))
 }
 
-// applyConfig applies the defaults from the config file, before the command line.
-func applyConfig(options *Options, file config.File) error {
-	for _, name := range file.Names() {
-		var err error
-		switch strings.ReplaceAll(name, "_", "-") {
-		case "context":
-			options.context, err = file.Number(name)
-		case "scroll-off":
-			options.scrollOff, err = file.Number(name)
-		case "recent-days":
-			var n int
-			n, err = file.Number(name)
-			options.recentDays = uint64(n)
-		case "theme":
-			options.theme, err = file.Text(name)
-		case "graphics":
-			var t string
-			if t, err = file.Text(name); err == nil {
-				options.graphics, err = parseGraphics(t)
-			}
-		case "layout":
-			var t string
-			if t, err = file.Text(name); err == nil {
-				options.layout, err = parseLayout(t)
-			}
-		case "ignore-all-space", "ignore-whitespace":
-			options.ignoreWhitespace, err = file.Bool(name)
-		case "ignore-comments":
-			options.ignoreComments, err = file.Bool(name)
-		case "ignore-imports":
-			options.ignoreImports, err = file.Bool(name)
-		case "untracked":
-			options.untracked, err = file.Bool(name)
-		case "wrap":
-			options.wrap, err = file.Bool(name)
-		case "moved":
-			options.moved, err = file.Bool(name)
-		case "coverage":
-			options.coverage, err = file.Text(name)
-		case "exclude":
-			options.exclude, err = file.Texts(name)
-		case "listen":
-			on, path, e := file.Switch(name)
-			options.listen, err = nil, e
-			if on {
-				options.listen = cmp.Or(path, new(""))
-			}
-		case "watch":
-			on, interval, e := file.Switch(name)
-			options.watch, err = nil, e
-			switch {
-			case interval != nil && e == nil:
-				var d time.Duration
-				d, err = parseInterval(*interval)
-				options.watch = &d
-			case on:
-				options.watch = new(time.Second)
-			}
-		case "keys":
-			options.keys, err = file.Keys(name)
-		default:
-			return fmt.Errorf("unknown setting %s", strconv.Quote(name))
-		}
-		if err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
 // parseCount reads a non-negative decimal count that fits in an int.
 func parseCount(text string) (int, error) {
 	n, err := strconv.ParseUint(text, 10, 63)
 	return int(n), err
 }
 
-// flagSet is the command line's own options. Everything else, in order, is for git.
-type flagSet struct {
-	IgnoreWhitespace bool     `short:"w" long:"ignore-all-space"`
-	IgnoreComments   bool     `long:"ignore-comments"`
-	IgnoreImports    bool     `long:"ignore-imports"`
-	Untracked        bool     `long:"untracked"`
-	Watch            *string  `long:"watch" optional:"yes" optional-value:"1s"`
-	Help             bool     `short:"h" long:"help"`
-	Version          bool     `short:"V" long:"version"`
-	Name             *string  `long:"name"`
-	AgentContext     *string  `long:"agent-context"`
-	Theme            *string  `long:"theme"`
-	Context          *uint    `short:"U" long:"context"`
-	Graphics         *string  `long:"graphics"`
-	Layout           *string  `long:"layout"`
-	ScrollOff        *uint    `long:"scroll-off"`
-	Wrap             bool     `long:"wrap"`
-	NoMoved          bool     `long:"no-moved"`
-	Exclude          []string `long:"exclude"`
-	NoExclude        bool     `long:"no-exclude"`
-	Coverage         *string  `long:"coverage"`
-	RecentDays       *uint64  `long:"recent-days"`
-	Listen           *string  `long:"listen" optional:"yes" optional-value:""`
-}
-
 // parseArgs reads the config file and the command line. Nil options mean that the help or
 // the version was printed.
 func parseArgs() (_ *Options, err error) {
 	defer try.Handle(&err)
-	options := &Options{
-		theme:      highlight.DefaultTheme,
-		context:    3,
-		scrollOff:  3,
-		layout:     ui.Auto,
-		moved:      true,
-		recentDays: 30,
+	options := new(Options)
+	options.settings = settings{
+		Theme: highlight.DefaultTheme, Graphics: "auto", Layout: "auto",
+		Context: 3, ScrollOff: 3, Moved: true, RecentDays: 30,
 	}
-	file := try.E1(config.Load())
-	if err := applyConfig(options, file); err != nil {
-		path, _ := config.Path()
+	path := try.E1(config.Load(&options.settings))
+	if err := options.read(false); err != nil {
 		return nil, fmt.Errorf("in %s: %w", path, err)
 	}
-	var f flagSet
-	options.positional = try.E1(flags.NewParser(&f, flags.IgnoreUnknown).ParseArgs(os.Args[1:]))
+	options.positional = try.E1(flags.NewParser(&options.settings, flags.IgnoreUnknown).ParseArgs(os.Args[1:]))
 	switch {
-	case f.Help:
+	case options.Help:
 		fmt.Print(help)
 		return nil, nil
-	case f.Version:
+	case options.Version:
 		fmt.Printf("ribbon %s\n", version)
 		return nil, nil
 	}
-	if f.Watch != nil {
-		options.watch = new(try.E1(parseInterval(*f.Watch)))
+	if options.NoExclude {
+		options.Exclude = nil
 	}
-	if f.Graphics != nil {
-		if options.graphics, err = parseGraphics(*f.Graphics); err != nil {
-			return nil, fmt.Errorf("--graphics: %w", err)
-		}
-	}
-	if f.Layout != nil {
-		if options.layout, err = parseLayout(*f.Layout); err != nil {
-			return nil, fmt.Errorf("--layout: %w", err)
-		}
-	}
-	if f.Theme != nil {
-		options.theme = *f.Theme
-	}
-	if f.Context != nil {
-		options.context = int(min(*f.Context, math.MaxInt))
-	}
-	if f.ScrollOff != nil {
-		options.scrollOff = int(min(*f.ScrollOff, math.MaxInt))
-	}
-	if f.Coverage != nil {
-		options.coverage = *f.Coverage
-	}
-	if f.RecentDays != nil {
-		options.recentDays = *f.RecentDays
-	}
-	if f.NoExclude {
-		options.exclude = nil
-	}
-	options.exclude = append(options.exclude, f.Exclude...)
-	options.name = cmp.Or(f.Name, options.name)
-	options.agentContext = cmp.Or(f.AgentContext, options.agentContext)
-	options.listen = cmp.Or(f.Listen, options.listen)
-	options.ignoreWhitespace = options.ignoreWhitespace || f.IgnoreWhitespace
-	options.ignoreComments = options.ignoreComments || f.IgnoreComments
-	options.ignoreImports = options.ignoreImports || f.IgnoreImports
-	options.untracked = options.untracked || f.Untracked
-	options.wrap = options.wrap || f.Wrap
-	options.moved = options.moved && !f.NoMoved
-	return options, nil
+	options.Exclude = append(options.Exclude, options.MoreExclude...)
+	options.Moved = options.Moved && !options.NoMoved
+	return options, options.read(true)
 }
 
 // parseInterval reads a Go duration such as `500ms` or `2s`, or a number of seconds. Intervals
@@ -630,8 +597,8 @@ func readPairs(options *Options) (_ []Pair, err error) {
 			return readDirs(p[0], p[1])
 		}
 		name := func(path string) string {
-			if options.name != nil {
-				return *options.name
+			if options.Name != nil {
+				return *options.Name
 			}
 			return path
 		}
@@ -640,7 +607,7 @@ func readPairs(options *Options) (_ []Pair, err error) {
 		return []Pair{{oldName: name(p[0]), newName: name(p[1]), old: old, new: new, path: p[1]}}, nil
 	}
 	changes := try.E1(git.Changes(p))
-	if options.untracked {
+	if options.Untracked {
 		untracked := try.E1(git.Untracked(p))
 		changes = append(changes, untracked...)
 		slices.SortStableFunc(changes, func(a, b git.Change) int { return strings.Compare(a.NewName, b.NewName) })
@@ -801,23 +768,23 @@ const commentLookback = 100
 func modelFor(pair *Pair, options *Options, highlighter *highlight.Highlighter) *model.Model {
 	old := model.SplitLines(strings.ToValidUTF8(string(pair.old), "\uFFFD"))
 	new := model.SplitLines(strings.ToValidUTF8(string(pair.new), "\uFFFD"))
-	if !options.ignoreWhitespace && !options.ignoreComments && !options.ignoreImports {
+	if !options.IgnoreWhitespace && !options.IgnoreComments && !options.IgnoreImports {
 		return model.FromLines(old, new, nil)
 	}
 	// Finding comments needs a syntax parse, so it is done only near the changes.
 	var oldNear, newNear []bool
-	if options.ignoreComments {
+	if options.IgnoreComments {
 		oldNear, newNear = model.NearChanges(old, new, commentLookback)
 	}
 	keys := func(lines []string, name string, near []bool) []string {
 		var comments [][]edits.Range
-		if options.ignoreComments {
+		if options.IgnoreComments {
 			comments = highlighter.CommentRanges(name, lines, near)
 		} else {
 			comments = make([][]edits.Range, len(lines))
 		}
 		var importLines []bool
-		if options.ignoreImports {
+		if options.IgnoreImports {
 			importLines = imports.ImportLines(lines)
 		} else {
 			importLines = make([]bool, len(lines))
@@ -829,7 +796,7 @@ func modelFor(pair *Pair, options *Options, highlighter *highlight.Highlighter) 
 			if importLines[i] {
 				out = append(out, "")
 			} else {
-				out = append(out, model.LineKey(lines[i], comments[i], options.ignoreWhitespace))
+				out = append(out, model.LineKey(lines[i], comments[i], options.IgnoreWhitespace))
 			}
 		}
 		return out
@@ -857,7 +824,7 @@ func load(options *Options, highlighter *highlight.Highlighter, report bool) (_ 
 		if pair.newName == "" || pair.newName == "/dev/null" {
 			name = pair.oldName
 		}
-		if !config.Excluded(name, options.exclude) {
+		if !config.Excluded(name, options.Exclude) {
 			kept = append(kept, pair)
 		}
 	}
@@ -926,7 +893,7 @@ func signature(options *Options) string {
 	case SourceExternal, SourcePatch:
 		return ""
 	case SourceGit:
-		b, err := git.Signature(p, options.untracked)
+		b, err := git.Signature(p, options.Untracked)
 		if err != nil {
 			return ""
 		}
@@ -1452,7 +1419,7 @@ func run() (_ int, err error) {
 			options.patch = &stripped
 		}
 	}
-	highlighter := try.E1(highlight.New(options.theme))
+	highlighter := try.E1(highlight.New(options.Theme))
 	var watch *time.Duration
 	if options.watch != nil && isTerminal(os.Stdout) {
 		if s := source(options); s != SourceExternal && s != SourcePatch {
@@ -1509,8 +1476,8 @@ func run() (_ int, err error) {
 	// A ribbon that can't listen (another one does already) still shows the diff, and says so.
 	top := topOrDot()
 	var commands <-chan listen.Request
-	if options.listen != nil {
-		path := cmp.Or(*options.listen, listen.SocketFile(top))
+	if len(options.Listen) > 0 {
+		path := cmp.Or(options.Listen[0], listen.SocketFile(top))
 		requests, listening, err := listen.Listen(path)
 		if err != nil {
 			notice = new(fmt.Sprintf("not listening: %s", err))
@@ -1558,7 +1525,7 @@ func run() (_ int, err error) {
 		compared = comparedLabel(options)
 	}
 	var coverageFile *string
-	if path, ok := coverage.Find(options.coverage, top); ok {
+	if path, ok := coverage.Find(options.Coverage, top); ok {
 		coverageFile = &path
 	}
 	var pullRequest *github.PullRequest
@@ -1569,28 +1536,28 @@ func run() (_ int, err error) {
 	settings := ui.Settings{
 		Graphics:    graphics,
 		KittyHint:   kittyHint(),
-		Context:     options.context,
+		Context:     options.Context,
 		Highlighter: highlighter,
 		Reloads:     reloads,
 		LoadAgain:   loadAgain,
 		Notice:      notice,
 		// Notes live at the top of the repository, or in the current folder outside git.
-		ScrollOff:    options.scrollOff,
-		Wrap:         options.wrap,
+		ScrollOff:    options.ScrollOff,
+		Wrap:         options.Wrap,
 		Layout:       options.layout,
 		Keys:         append([][2]uv.Key(nil), options.keys...),
 		NotesFile:    notes.NotesFile(top),
 		Commands:     commands,
 		Checks:       checks,
 		PullRequest:  pullRequest,
-		Moved:        options.moved,
+		Moved:        options.Moved,
 		OldRevision:  oldRevision(options),
 		NewRevision:  newRevision(options),
 		Compared:     compared,
-		RecentDays:   options.recentDays,
+		RecentDays:   uint64(options.RecentDays),
 		Coverage:     coverageFile,
 		Top:          top,
-		AgentContext: options.agentContext,
+		AgentContext: options.AgentContext,
 	}
 	files := fileDiffs(diffs)
 	// The editor opens the working-tree file: only when it is the pull request's version.

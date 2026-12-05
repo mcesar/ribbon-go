@@ -18,7 +18,6 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -44,100 +43,25 @@ func Path() (string, bool) {
 	return filepath.Join(base, "ribbon", "config.toml"), true
 }
 
-// File is the config file's settings, each still to be decoded to the type it needs.
-type File struct {
-	meta     toml.MetaData
-	settings map[string]toml.Primitive
-}
-
-// Names are the file's setting names, sorted.
-func (f File) Names() []string { return slices.Sorted(maps.Keys(f.settings)) }
-
-func decode[T any](f File, name string) (T, bool) {
-	var v T
-	return v, f.meta.PrimitiveDecode(f.settings[name], &v) == nil
-}
-
-// Bool reads a setting that is true or false.
-func (f File) Bool(name string) (bool, error) {
-	if b, ok := decode[bool](f, name); ok {
-		return b, nil
-	}
-	return false, errors.New(name + " must be true or false")
-}
-
-// Number reads a setting that is a number, 0 or more.
-func (f File) Number(name string) (int, error) {
-	if n, ok := decode[int](f, name); ok && n >= 0 {
-		return n, nil
-	}
-	return 0, errors.New(name + " must be a number")
-}
-
-// Text reads a setting that is a string.
-func (f File) Text(name string) (string, error) {
-	if s, ok := decode[string](f, name); ok {
-		return s, nil
-	}
-	return "", errors.New(name + " must be a string")
-}
-
-// Texts reads a setting that is a list of strings.
-func (f File) Texts(name string) ([]string, error) {
-	if list, ok := decode[[]string](f, name); ok {
-		return list, nil
-	}
-	return nil, fmt.Errorf(`%s must be a list of strings, like ["*.test.ts"]`, name)
-}
-
-// Switch reads a setting that is true, false, or a string: text is nil for true or false.
-func (f File) Switch(name string) (on bool, text *string, err error) {
-	if b, ok := decode[bool](f, name); ok {
-		return b, nil, nil
-	}
-	s, err := f.Text(name)
-	return true, &s, err
-}
-
-// Keys reads the [keys] table: a key, and the key it acts as.
-func (f File) Keys(name string) ([][2]uv.Key, error) {
-	table, ok := decode[map[string]string](f, name)
-	if !ok || f.meta.Type(name) != "Hash" {
-		return nil, errors.New(`keys must be a table of key names, like [keys] "ctrl-d" = "pagedown"`)
-	}
-	var keys [][2]uv.Key
-	for _, from := range slices.Sorted(maps.Keys(table)) {
-		fromKey, err := ParseKey(from)
-		if err != nil {
-			return nil, err
-		}
-		toKey, err := ParseKey(table[from])
-		if err != nil {
-			return nil, err
-		}
-		keys = append(keys, [2]uv.Key{fromKey, toKey})
-	}
-	return keys, nil
-}
-
-// Load reads the config file, or gives an empty one when there is no file.
-func Load() (File, error) {
+// Load decodes the config file into settings, by their toml names, and gives its path. With
+// no file, settings stay as they are. A setting the struct has no field for is an error.
+func Load[T any](settings *T) (string, error) {
 	path, ok := Path()
 	if !ok {
-		return File{}, nil
+		return "", nil
 	}
-	data, err := os.ReadFile(path)
+	meta, err := toml.DecodeFile(path, settings)
+	if errors.Is(err, fs.ErrNotExist) {
+		return path, nil
+	}
 	if err != nil {
-		if errors.Is(err, fs.ErrNotExist) {
-			return File{}, nil
-		}
-		return File{}, fmt.Errorf("cannot read %s: %w", path, err)
+		return path, fmt.Errorf("cannot read %s: %w", path, err)
 	}
-	var f File
-	if f.meta, err = toml.Decode(string(data), &f.settings); err != nil {
-		return File{}, fmt.Errorf("cannot read %s: %w", path, err)
+	if unknown := meta.Undecoded(); len(unknown) > 0 {
+		first := slices.MinFunc(unknown, func(a, b toml.Key) int { return strings.Compare(a.String(), b.String()) })
+		return path, fmt.Errorf("in %s: unknown setting %s", path, strconv.Quote(first.String()))
 	}
-	return f, nil
+	return path, nil
 }
 
 var keyNames = map[string]rune{

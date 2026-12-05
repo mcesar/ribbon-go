@@ -271,7 +271,8 @@ SCENARIOS = [
     cli("config-bad-toml", "config", ["--version"], overlays=["config_bad_toml"], expect=["cannot read"],
         known="Go reads TOML with BurntSushi/toml, so the parse error is its own text"),
     cli("config-bad-key", "config", ["--version"], overlays=["config_bad_key"], expect=["unknown key"]),
-    cli("config-bad-type", "config", ["--version"], overlays=["config_bad_type"], expect=["context must be a number"]),
+    cli("config-bad-type", "config", ["--version"], overlays=["config_bad_type"], expect=["context"],
+        known="Go decodes the config file into a struct with BurntSushi/toml, so a wrong type is its own text"),
     cli("config-bad-layout", "config", ["--version"], overlays=["config_bad_layout"], expect=["layout must be"]),
 
     # ---------------------------------------------------------------- CLI
