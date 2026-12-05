@@ -42,10 +42,8 @@ func definitionInDiff(app *App, oldSide bool, definition *define.Definition) ([]
 	for i := range definition.Lines {
 		line := start + i
 		if slices.ContainsFunc(app.files[at].diff.Model.Blocks, func(b model.Block) bool {
-			if oldSide {
-				return line >= b.A0 && line < b.A1
-			}
-			return line >= b.B0 && line < b.B1
+			from, to := span(b, oldSide)
+			return from <= line && line < to
 		}) {
 			changed = append(changed, i)
 		}
@@ -65,6 +63,45 @@ func centeredBox(area Rect, maxWidth, height, minHeight uint16) Rect {
 	width := max(min(satSub16(area.Width, 8), maxWidth), 20)
 	height = max(min(height, satSub16(area.Height, 4)), minHeight)
 	return NewRect(area.X+satSub16(area.Width, width)/2, area.Y+satSub16(area.Height, height)/2, width, height)
+}
+
+// drawList draws a list over the diff: a box with room for size rows under its title, then
+// the rows that fit around the selected one, which is reversed. title and row give the lines
+// in the style they are drawn with.
+func drawList(buf *Buffer, area Rect, theme *Theme, maxWidth uint16, size int, title func(bold Style) Line, count, selected int, row func(index int, style Style, width uint16) Line) {
+	box := centeredBox(area, maxWidth, uint16(size)+2, 3)
+	frame := overlayFrame(theme)
+	clearArea(buf, box, frame)
+	buf.SetLine(box.X, box.Y, title(frame.Add(Bold)), box.Width)
+	rows := int(box.Height - 2)
+	first := max(selected-max(rows-1, 0), 0)
+	for index := first; index < count && index < first+rows; index++ {
+		style := frame
+		if index == selected {
+			style = frame.Add(Reversed)
+		}
+		rowArea := NewRect(box.X, box.Y+1+uint16(index-first), box.Width, 1)
+		clearArea(buf, rowArea, style)
+		buf.SetLine(box.X, rowArea.Y, row(index, style, box.Width), box.Width)
+	}
+}
+
+// listMove is the selected row after a key that moves it in a list of n rows: j/k or ↓/↑, or
+// in a list with a typed filter ↓/↑, Ctrl-n/Ctrl-j, Ctrl-p/Ctrl-k, Home and End. False for
+// other keys.
+func listMove(key uv.Key, selected, n int, filtered bool) (int, bool) {
+	c := ctrl(key)
+	switch {
+	case key.Code == uv.KeyDown || !filtered && key.Code == 'j' || filtered && c && (key.Code == 'n' || key.Code == 'j'):
+		return min(selected+1, max(n-1, 0)), true
+	case key.Code == uv.KeyUp || !filtered && key.Code == 'k' || filtered && c && (key.Code == 'p' || key.Code == 'k'):
+		return max(selected-1, 0), true
+	case filtered && key.Code == uv.KeyHome:
+		return 0, true
+	case filtered && key.Code == uv.KeyEnd:
+		return max(n-1, 0), true
+	}
+	return selected, false
 }
 
 // overlayFrame is the style of a box drawn over the diff.
@@ -213,13 +250,8 @@ func drawHelp(buf *Buffer, area Rect, app *App, first int) {
 func drawPicker(buf *Buffer, area Rect, app *App, selected int) {
 	theme := app.theme
 	shown := app.pickerFiles()
-	box := centeredBox(area, 110, uint16(len(app.files))+2, 3)
-	x, y, width, height := box.X, box.Y, box.Width, box.Height
-	frame := overlayFrame(theme)
-	clearArea(buf, box, frame)
 	count := len(app.files)
 	noun := plural(count, "changed file")
-	bold := frame.Add(Bold)
 	// Totals of the files listed: every file, or the ones the filter keeps.
 	changes, added, removed := 0, 0, 0
 	for _, i := range shown {
@@ -234,35 +266,25 @@ func drawPicker(buf *Buffer, area Rect, app *App, selected int) {
 		tail = fmt.Sprintf("  filter: %s█   (Esc clears)", app.pickerFilter)
 	}
 	head := " " + counted + " " + noun + "  "
-	title := LineFrom(
-		Styled(head, bold),
-		Styled(fmt.Sprintf("%d %s  ", changes, plural(changes, "change")), bold.WithFg(theme.muted())),
-		Styled(fmt.Sprintf("+%d ", added), bold.WithFg(theme.changeColor(false))),
-		Styled(fmt.Sprintf("-%d", removed), bold.WithFg(theme.changeColor(true))),
-		Styled(tail, bold),
-	)
-	buf.SetLine(x, y, title, width)
-
-	rows := int(height - 2)
-	first := max(selected-max(rows-1, 0), 0)
-	for place := first; place < len(shown) && place < first+rows; place++ {
-		row := place - first
+	title := func(bold Style) Line {
+		return LineFrom(
+			Styled(head, bold),
+			Styled(fmt.Sprintf("%d %s  ", changes, plural(changes, "change")), bold.WithFg(theme.muted())),
+			Styled(fmt.Sprintf("+%d ", added), bold.WithFg(theme.changeColor(false))),
+			Styled(fmt.Sprintf("-%d", removed), bold.WithFg(theme.changeColor(true))),
+			Styled(tail, bold),
+		)
+	}
+	drawList(buf, area, theme, 110, count, title, len(shown), selected, func(place int, style Style, width uint16) Line {
 		file := app.files[shown[place]]
-		style := frame
-		if place == selected {
-			style = frame.Add(Reversed)
-		}
-		rowArea := NewRect(x, y+1+uint16(row), width, 1)
-		clearArea(buf, rowArea, style)
 		changes := len(file.diff.Model.Blocks)
-		spans := []Span{
+		return LineFrom(
 			Styled(" "+padLeft(strconv.Itoa(changes), 3)+" "+padRight(plural(changes, "change"), 8), style.WithFg(theme.muted())),
 			Styled(padLeft(fmt.Sprintf("+%d", file.added), 5)+" ", style.WithFg(theme.changeColor(false))),
 			Styled(padLeft(fmt.Sprintf("-%d", file.removed), 5)+"  ", style.WithFg(theme.changeColor(true))),
 			Styled(fitPath(file.diff.NewName, int(satSub16(width, 27))), style),
-		}
-		buf.SetLine(x, rowArea.Y, LineFrom(spans...), width)
-	}
+		)
+	})
 }
 
 // pickerFiles is the files the list shows: those whose path holds every word of the filter.
@@ -316,10 +338,7 @@ func (a *App) showDefinition() {
 		a.say("click a name, then press i (or Ctrl-click or Alt-click it)")
 		return
 	}
-	revision := a.newRevision
-	if isOld {
-		revision = a.oldRevision
-	}
+	revision := [2]*string{a.oldRevision, a.newRevision}[sideOf(isOld)]
 	a.lookUp(name, revision, a.files[file].diff.name(isOld), isOld, false)
 }
 
@@ -574,41 +593,28 @@ func (a *App) applyHelpKey(key uv.Key, first int) {
 
 // applyPicker is a key in the file list.
 func (a *App) applyPicker(key uv.Key, selected int) {
-	ctrl := ctrl(key)
-	count := len(a.pickerFiles())
-	last := max(count-1, 0)
+	if s, ok := listMove(key, selected, len(a.pickerFiles()), true); ok {
+		a.picker = new(s)
+		return
+	}
 	switch {
 	case key.Code == uv.KeyEscape && a.pickerFilter != "":
 		a.pickerFilter = ""
 		a.picker = new(0)
 	case key.Code == uv.KeyEscape || plainTab(key):
 		a.picker = nil
-	case key.Code == 'c' && ctrl:
+	case key.Code == 'c' && ctrl(key):
 		a.picker = nil
 	case key.Code == uv.KeyEnter:
 		if shown := a.pickerFiles(); selected < len(shown) {
 			a.position = a.stream.headerPosition(shown[selected])
 		}
 		a.picker = nil
-	case key.Code == uv.KeyDown:
-		a.picker = new(min(selected+1, last))
-	case (key.Code == 'n' || key.Code == 'j') && ctrl:
-		a.picker = new(min(selected+1, last))
-	case key.Code == uv.KeyUp:
-		a.picker = new(max(selected-1, 0))
-	case (key.Code == 'p' || key.Code == 'k') && ctrl:
-		a.picker = new(max(selected-1, 0))
-	case key.Code == uv.KeyHome:
-		a.picker = new(0)
-	case key.Code == uv.KeyEnd:
-		a.picker = new(last)
 	case key.Code == uv.KeyBackspace:
 		a.pickerFilter = dropLastRune(a.pickerFilter)
 		a.picker = new(0)
 	case key.Text != "":
 		a.pickerFilter += key.Text
 		a.picker = new(0)
-	default:
-		a.picker = new(selected)
 	}
 }

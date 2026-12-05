@@ -22,25 +22,12 @@ import (
 
 // drawNoteList draws a centered list of every note; the selected one is highlighted.
 func drawNoteList(buf *Buffer, area Rect, app *App, selected int) {
-	theme := app.theme
-	box := centeredBox(area, 110, uint16(app.labelStart)+2, 3)
-	x, y, w, height := box.X, box.Y, box.Width, box.Height
-	frame := overlayFrame(theme)
-	clearArea(buf, box, frame)
-	title := fmt.Sprintf(" %d notes  (Enter go to, x delete, F/D fix/dismiss a finding, Esc close)", app.labelStart)
-	buf.SetLine(x, y, LineStyled(title, frame.Add(Bold)), w)
-	rows := int(height - 2)
-	first := max(selected-max(rows-1, 0), 0)
+	title := func(bold Style) Line {
+		return LineStyled(fmt.Sprintf(" %d notes  (Enter go to, x delete, F/D fix/dismiss a finding, Esc close)", app.labelStart), bold)
+	}
 	placed := app.noteRows()
-	for index := first; index < app.labelStart && index < first+rows; index++ {
-		row := index - first
+	drawList(buf, area, app.theme, 110, app.labelStart, title, app.labelStart, selected, func(index int, style Style, _ uint16) Line {
 		note := &app.notes[index]
-		style := frame
-		if index == selected {
-			style = frame.Add(Reversed)
-		}
-		rowArea := NewRect(x, y+1+uint16(row), w, 1)
-		clearArea(buf, rowArea, style)
 		author := "note"
 		if note.Author != "" {
 			author = note.Author
@@ -56,9 +43,8 @@ func drawNoteList(buf *Buffer, area Rect, app *App, selected int) {
 				break
 			}
 		}
-		line := fmt.Sprintf(" %s %s  %s", padRight(who, 12), place, strings.ReplaceAll(note.Summary, "\n", " "))
-		buf.SetLine(x, rowArea.Y, LineStyled(line, style), w)
-	}
+		return LineStyled(fmt.Sprintf(" %s %s  %s", padRight(who, 12), place, strings.ReplaceAll(note.Summary, "\n", " ")), style)
+	})
 }
 
 // noteEditorArea is where the note editor sits: up to 90 columns wide, tall enough for its
@@ -419,7 +405,7 @@ func (a *App) addLabels() {
 			for line := b.A0; line < b.A1; line++ {
 				// A line not in the blame gives the zero commit, which is not committed.
 				c := blame.Commits[blame.Lines[line]]
-				if state.oldMoved[line] != -1 || !c.IsCommitted() || me == c.Author {
+				if state.moved[sideOld][line] != -1 || !c.IsCommitted() || me == c.Author {
 					continue
 				}
 				// Of equal times, the last commit wins.
@@ -793,7 +779,10 @@ func (a *App) pickNoteID(id string) {
 
 // applyNoteList is a key in the note list.
 func (a *App) applyNoteList(key uv.Key, selected int) {
-	last := max(a.labelStart-1, 0)
+	if s, ok := listMove(key, selected, a.labelStart, false); ok {
+		*a.noteList = s
+		return
+	}
 	code := key.Code
 	switch {
 	case code == uv.KeyEscape || key.Code == 'A' || key.Code == 'q':
@@ -814,12 +803,6 @@ func (a *App) applyNoteList(key uv.Key, selected int) {
 			status = "open"
 		}
 		a.decide(selected, status, false)
-		a.noteList = new(selected)
-	case key.Code == 'j' || code == uv.KeyDown:
-		a.noteList = new(min(selected+1, last))
-	case key.Code == 'k' || code == uv.KeyUp:
-		a.noteList = new(max(selected-1, 0))
-	default:
 		a.noteList = new(selected)
 	}
 }

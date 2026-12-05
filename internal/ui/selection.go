@@ -72,10 +72,7 @@ func (a *App) changeText() (text string, what string, ok bool) {
 	if s := a.selection; s != nil {
 		start, _ := s.Bounds()
 		if i := slices.IndexFunc(a.stream.blocks, func(b model.Block) bool {
-			from, to := b.B0, b.B1
-			if s.OldSide {
-				from, to = b.A0, b.A1
-			}
+			from, to := span(b, s.OldSide)
 			return from <= start[0] && start[0] < to
 		}); i >= 0 {
 			index = i
@@ -128,7 +125,7 @@ func (a *App) changeText() (text string, what string, ok bool) {
 			if l, ok := a.lineOf(oldSide, r); ok && l.part == 0 && l.isOld == oldSide && l.file == file {
 				return l.line + 1
 			}
-			if a.rows(oldSide)[r].Kind == RowHeader {
+			if a.stream.side(oldSide)[r].Kind == RowHeader {
 				return 0
 			}
 		}
@@ -270,12 +267,7 @@ func (a *App) goToLines(text string) error {
 		}
 		file = f
 	}
-	m := a.files[file].diff.Model
-	count := len(m.New)
-	if oldSide {
-		count = len(m.Old)
-	}
-	if last > count {
+	if count := len(a.files[file].diff.lines(oldSide)); last > count {
 		where := ""
 		if oldSide {
 			where = " on the old side"
@@ -298,12 +290,7 @@ func (a *App) startVisual() {
 		shown := a.shownRows(oldSide, top, max(a.bodyRows, 1))
 		for _, r := range shown {
 			if l, ok := a.lineOf(oldSide, r); ok {
-				state := a.files[l.file]
-				changed := state.newChanged
-				if l.isOld {
-					changed = state.oldChanged
-				}
-				if changed[l.line] {
+				if a.files[l.file].changed[sideOf(l.isOld)][l.line] {
 					row, found = r, true
 					break
 				}
@@ -378,11 +365,7 @@ func (a *App) updateMatches() {
 		sides = []bool{false}
 	}
 	for _, oldSide := range sides {
-		rows := len(a.stream.right)
-		if oldSide {
-			rows = len(a.stream.left)
-		}
-		for row := range rows {
+		for row := range len(a.stream.side(oldSide)) {
 			if line, ok := a.lineAt(oldSide, row); ok {
 				for _, bytes := range search.FindAll(line, query) {
 					matches = append(matches, search.Match{OldSide: oldSide, Row: row, Bytes: bytes})
@@ -423,19 +406,13 @@ func (a *App) currentFrom(position int) {
 
 // sideArea is the screen area of one side.
 func (a *App) sideArea(oldSide bool) Rect {
-	if oldSide {
-		return a.sides[0]
-	}
-	return a.sides[1]
+	return a.sides[sideOf(oldSide)]
 }
 
 // sideTop is the first stream row shown on one side.
 func (a *App) sideTop(oldSide bool) int {
 	leftTop, rightTop := a.stream.scroll.Tops(a.position)
-	if oldSide {
-		return leftTop
-	}
-	return rightTop
+	return [2]int{leftTop, rightTop}[sideOf(oldSide)]
 }
 
 // showMatch scrolls so the current match is on screen, when it is not already.
@@ -665,7 +642,7 @@ func (a *App) selectWithMouse(event uv.Event) bool {
 		// A click on a fold opens it. A click without a drag clears the old selection, and
 		// highlights the word clicked (again: no longer).
 		a.selection = nil
-		if rows, r := a.rows(s.OldSide), s.Anchor[0]; r >= 0 && r < len(rows) && rows[r].Kind == RowFold {
+		if rows, r := a.stream.side(s.OldSide), s.Anchor[0]; r >= 0 && r < len(rows) && rows[r].Kind == RowFold {
 			a.openFold(rows[r].A, rows[r].C)
 		} else {
 			a.highlightClickedWord()
@@ -717,10 +694,7 @@ func (a *App) highlightClickedWord() {
 // selectedText is the selected source text, one line per selected source row, and the line
 // count. A file title gives its whole path; folds and blank rows are skipped.
 func (a *App) selectedText(s selection.Selection) (string, int) {
-	rows := a.stream.right
-	if s.OldSide {
-		rows = a.stream.left
-	}
+	rows := a.stream.side(s.OldSide)
 	start, end := s.Bounds()
 	type lineKey struct {
 		valid      bool
@@ -752,12 +726,7 @@ func (a *App) selectedText(s selection.Selection) (string, int) {
 			}
 			lines = append(lines, selection.SliceColumns(line, from, to))
 		case r.Kind == RowHeader:
-			diff := a.files[r.A].diff
-			if s.OldSide {
-				lines = append(lines, diff.OldName)
-			} else {
-				lines = append(lines, diff.NewName)
-			}
+			lines = append(lines, a.files[r.A].diff.name(s.OldSide))
 		}
 	}
 	return strings.Join(lines, "\n"), len(lines)

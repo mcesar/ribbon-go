@@ -68,10 +68,7 @@ func drawSide(buf *Buffer, area Rect, top int, app *App, oldSide bool) {
 		return
 	}
 	theme := app.theme
-	rows := app.stream.right
-	if oldSide {
-		rows = app.stream.left
-	}
+	rows := app.stream.side(oldSide)
 	numberWidth := app.numberWidth
 	numbersRight := app.numbersRight(oldSide)
 	codeX, codeWidth := codeArea(area, numberWidth, numbersRight)
@@ -128,16 +125,13 @@ func drawLineRow(buf *Buffer, rowArea Rect, at int, r Row, app *App, paneOldSide
 	}
 	file := app.files[fileIndex]
 	m := file.diff.Model
-	lines, tokens, changedAt, inline := m.New, file.newTokens, file.newChanged, m.NewInline
-	movedAt, seenAt, reviewedAt := file.newMoved, file.newSeen, file.newReviewed
-	if oldSide {
-		lines, tokens, changedAt, inline = m.Old, file.oldTokens, file.oldChanged, m.OldInline
-		movedAt, seenAt, reviewedAt = file.oldMoved, file.oldSeen, file.oldReviewed
-	}
-	changed := changedAt[index]
-	moved := movedAt[index] >= 0
+	s := sideOf(oldSide)
+	lines, tokens := file.diff.lines(oldSide), file.tokens[s]
+	inline := [2][][]edits.Range{m.OldInline, m.NewInline}[s]
+	changed := file.changed[s][index]
+	moved := file.moved[s][index] >= 0
 	// Moved lines take one tint, with no word marks: their words did not change.
-	seen := seenAt[index] || reviewedAt[index]
+	seen := file.seen[s][index] || file.reviewed[s][index]
 	var tints *tintColors
 	switch {
 	case changed && moved:
@@ -767,8 +761,7 @@ func (a *App) hereKeys() [][2]string {
 		if file, block, ok := a.changeAt(c - 1); ok {
 			state := a.files[file]
 			b := state.diff.Model.Blocks[block]
-			isMoved := func(m int) bool { return m >= 0 }
-			if slices.ContainsFunc(state.oldMoved[b.A0:b.A1], isMoved) || slices.ContainsFunc(state.newMoved[b.B0:b.B1], isMoved) {
+			if state.blockMoved(b) {
 				keys = append(keys, [2]string{"m", "other end"})
 			}
 			if state.blockRepeat[block] != nil {

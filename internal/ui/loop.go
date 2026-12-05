@@ -471,12 +471,7 @@ func eventLoop(diffs []FileDiff, settings Settings, graphics Graphics, terminalC
 				break
 			}
 			if done, ok := tryRecv(highlights.results); ok {
-				f := app.files[done.file]
-				if done.isOld {
-					f.oldTokens = done.tokens
-				} else {
-					f.newTokens = done.tokens
-				}
+				app.files[done.file].tokens[done.side] = done.tokens
 				break
 			}
 			if diffs, ok := tryRecv(settings.Reloads); ok {

@@ -20,64 +20,38 @@ import (
 // drawHistoryList draws the commits that wrote a change's removed lines; the selected one is
 // highlighted.
 func drawHistoryList(buf *Buffer, area Rect, app *App, rows []historyRow, selected int) {
-	box := centeredBox(area, 120, uint16(len(rows))+2, 3)
-	x, y, width, height := box.X, box.Y, box.Width, box.Height
-	frame := overlayFrame(app.theme)
-	clearArea(buf, box, frame)
-	title := " who wrote the removed lines  (Enter copies the commit id, Esc close)"
-	buf.SetLine(x, y, LineStyled(title, frame.Add(Bold)), width)
+	title := func(bold Style) Line {
+		return LineStyled(" who wrote the removed lines  (Enter copies the commit id, Esc close)", bold)
+	}
 	now := time.Now()
-	shown := int(height - 2)
-	first := max(selected-max(shown-1, 0), 0)
-	for row, index := 0, first; index < len(rows) && row < shown; row, index = row+1, index+1 {
+	drawList(buf, area, app.theme, 120, len(rows), title, len(rows), selected, func(index int, style Style, _ uint16) Line {
 		commit, lines := rows[index].commit, rows[index].lines
-		style := frame
-		if index == selected {
-			style = frame.Add(Reversed)
-		}
-		rowArea := NewRect(x, y+1+uint16(row), width, 1)
-		clearArea(buf, rowArea, style)
-		var text string
+		text := fmt.Sprintf(" not committed yet  (%s)", lines)
 		if commit.IsCommitted() {
 			text = fmt.Sprintf(" %s  %s %s %s  (%s)", commit.ShortID(), padRight(history.Age(commit.Time, now), 14), padRight(commit.Author, 18), commit.Summary, lines)
-		} else {
-			text = fmt.Sprintf(" not committed yet  (%s)", lines)
 		}
-		buf.SetLine(x, rowArea.Y, LineStyled(text, style), width)
-	}
+		return LineStyled(text, style)
+	})
 }
 
 // drawRepeatList draws the places of one repeated edit; the selected one is highlighted.
 func drawRepeatList(buf *Buffer, area Rect, app *App, group, selected int) {
 	found := &app.repeats[group]
-	box := centeredBox(area, 110, uint16(len(found.Places))+2, 3)
-	x, y, width, height := box.X, box.Y, box.Width, box.Height
-	frame := overlayFrame(app.theme)
-	clearArea(buf, box, frame)
-	title := fmt.Sprintf(" %s in %d places  (Enter go to, Esc close)", found.What, len(found.Places))
-	buf.SetLine(x, y, LineStyled(title, frame.Add(Bold)), width)
-	rows := int(height - 2)
-	first := max(selected-max(rows-1, 0), 0)
-	for row, index := 0, first; index < len(found.Places) && row < rows; row, index = row+1, index+1 {
+	title := func(bold Style) Line {
+		return LineStyled(fmt.Sprintf(" %s in %d places  (Enter go to, Esc close)", found.What, len(found.Places)), bold)
+	}
+	n := len(found.Places)
+	drawList(buf, area, app.theme, 110, n, title, n, selected, func(index int, style Style, _ uint16) Line {
 		p := found.Places[index]
-		style := frame
-		if index == selected {
-			style = frame.Add(Reversed)
-		}
-		rowArea := NewRect(x, y+1+uint16(row), width, 1)
-		clearArea(buf, rowArea, style)
 		diff := &app.files[p.File].diff
 		b := diff.Model.Blocks[p.Block]
-		var line int
-		var text string
+		line, text := b.A0+1, strings.TrimSpace(diff.Model.Old[b.A0])
 		if b.B1 > b.B0 {
 			line, text = b.B0+1, strings.TrimSpace(diff.Model.New[b.B0])
-		} else {
-			line, text = b.A0+1, strings.TrimSpace(diff.Model.Old[b.A0])
 		}
 		place := fmt.Sprintf("%s:%d", diff.NewName, line)
-		buf.SetLine(x, rowArea.Y, LineStyled(fmt.Sprintf(" %s %s", padRight(place, 40), text), style), width)
-	}
+		return LineStyled(fmt.Sprintf(" %s %s", padRight(place, 40), text), style)
+	})
 }
 
 // markCoverage reads the coverage file and marks the changed lines no test ran.
@@ -99,7 +73,7 @@ func (a *App) markCoverage() {
 		if !ok {
 			continue
 		}
-		for index, changed := range state.newChanged {
+		for index, changed := range state.changed[sideNew] {
 			// Lines with no entry are not code (blank, comments, declarations).
 			hits, has := lines[index+1]
 			if changed && has {
@@ -177,7 +151,7 @@ func (a *App) spawnBlame() {
 	}
 	var jobs []job
 	for _, state := range a.files {
-		removed := func(line int) bool { return state.oldChanged[line] && state.oldMoved[line] < 0 }
+		removed := func(line int) bool { return state.changed[sideOld][line] && state.moved[sideOld][line] < 0 }
 		var ranges []history.Range
 		for line := range state.diff.Model.Old {
 			if !removed(line) {
@@ -293,13 +267,13 @@ func (a *App) applyHistoryList(key uv.Key) {
 	if list == nil {
 		return
 	}
+	if s, ok := listMove(key, list.selected, len(list.rows), false); ok {
+		list.selected = s
+		return
+	}
 	switch key.Code {
 	case uv.KeyEscape, 'B', 'q':
 		a.historyList = nil
-	case 'j', uv.KeyDown:
-		list.selected = min(list.selected+1, len(list.rows)-1)
-	case 'k', uv.KeyUp:
-		list.selected = max(list.selected-1, 0)
 	case uv.KeyEnter:
 		id := list.rows[list.selected].commit.ID
 		a.historyList = nil
@@ -311,19 +285,15 @@ func (a *App) applyHistoryList(key uv.Key) {
 // reviewed.
 func (a *App) markReviewed() {
 	for _, state := range a.files {
-		clear(state.oldReviewed)
-		clear(state.newReviewed)
+		clear(state.reviewed[sideOld])
+		clear(state.reviewed[sideNew])
 		for index, hash := range state.blockHash {
 			r := a.reviewed[hash]
 			state.blockReviewed[index] = r
 			if r {
 				b := state.diff.Model.Blocks[index]
-				for i := b.A0; i < b.A1; i++ {
-					state.oldReviewed[i] = true
-				}
-				for i := b.B0; i < b.B1; i++ {
-					state.newReviewed[i] = true
-				}
+				fill(state.reviewed[sideOld][b.A0:b.A1], true)
+				fill(state.reviewed[sideNew][b.B0:b.B1], true)
 			}
 		}
 	}
@@ -343,11 +313,7 @@ func (a *App) blocksInSelection() [][2]int {
 			continue
 		}
 		for block, b := range a.files[l.file].diff.Model.Blocks {
-			in := b.B0 <= l.line && l.line < b.B1
-			if l.isOld {
-				in = b.A0 <= l.line && l.line < b.A1
-			}
-			if in {
+			if from, to := span(b, l.isOld); from <= l.line && l.line < to {
 				if p := [2]int{l.file, block}; !slices.Contains(found, p) {
 					found = append(found, p)
 				}
@@ -449,25 +415,24 @@ func (a *App) openRepeatList() {
 }
 
 // applyRepeatList is a key in the repeat list.
-func (a *App) applyRepeatList(key uv.Key, group, selected int) {
-	last := max(len(a.repeats[group].Places)-1, 0)
+func (a *App) applyRepeatList(key uv.Key) {
+	list := a.repeatList
+	places := a.repeats[list.group].Places
+	if s, ok := listMove(key, list.selected, len(places), false); ok {
+		list.selected = s
+		return
+	}
 	switch key.Code {
 	case uv.KeyEscape, 'r', 'q':
 		a.repeatList = nil
 	case uv.KeyEnter:
-		p := a.repeats[group].Places[selected]
+		p := places[list.selected]
 		index := a.changeIndex(p.File, p.Block)
 		if starts := a.stream.changeStarts(a.scrollOff); index < len(starts) {
 			a.position = starts[index]
 			a.pickedChange = new(index)
 		}
 		a.repeatList = nil
-	case 'j', uv.KeyDown:
-		a.repeatList = &repeatList{group, min(selected+1, last)}
-	case 'k', uv.KeyUp:
-		a.repeatList = &repeatList{group, max(selected-1, 0)}
-	default:
-		a.repeatList = &repeatList{group, selected}
 	}
 }
 
@@ -479,12 +444,7 @@ func (a *App) moveHere() (index int, fromOld bool, ok bool) {
 		if !ok {
 			return 0, false, false
 		}
-		state := a.files[l.file]
-		moved := state.newMoved
-		if l.isOld {
-			moved = state.oldMoved
-		}
-		if m := moved[l.line]; m >= 0 {
+		if m := a.files[l.file].moved[sideOf(l.isOld)][l.line]; m >= 0 {
 			return m, l.isOld, true
 		}
 		return 0, false, false

@@ -64,7 +64,7 @@ func (a *App) apply(event uv.Event, page, maxPosition int) *Outcome {
 		return nil
 	}
 	if a.repeatList != nil && isKey {
-		a.applyRepeatList(key, a.repeatList.group, a.repeatList.selected)
+		a.applyRepeatList(key)
 		return nil
 	}
 	if a.noteList != nil && isKey {

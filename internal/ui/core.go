@@ -64,8 +64,7 @@ func (a *App) reload(diffs []FileDiff) bool {
 		state := newFileState(diff)
 		for _, f := range oldFiles {
 			if f.diff.NewName == state.diff.NewName && slices.Equal(f.diff.Model.Old, state.diff.Model.Old) && slices.Equal(f.diff.Model.New, state.diff.Model.New) {
-				state.oldTokens, f.oldTokens = f.oldTokens, nil
-				state.newTokens, f.newTokens = f.newTokens, nil
+				state.tokens, f.tokens = f.tokens, state.tokens
 				break
 			}
 		}
@@ -132,18 +131,11 @@ func (a *App) contextLines() int {
 	return a.context
 }
 
-func (a *App) rows(oldSide bool) []Row {
-	if oldSide {
-		return a.stream.left
-	}
-	return a.stream.right
-}
-
 // lineOf is the line of a row: whether it is an old line, its file and index, and which
 // screen row of a wrapped line it is. In the unified layout one column holds lines of both
 // versions.
 func (a *App) lineOf(oldSide bool, row int) (lineRef, bool) {
-	rows := a.rows(oldSide)
+	rows := a.stream.side(oldSide)
 	if row < 0 || row >= len(rows) {
 		return lineRef{}, false
 	}
@@ -166,11 +158,7 @@ func (a *App) textOf(oldSide bool, row int) (string, bool) {
 	if !ok {
 		return "", false
 	}
-	m := a.files[l.file].diff.Model
-	if l.isOld {
-		return m.Old[l.line], true
-	}
-	return m.New[l.line], true
+	return a.files[l.file].diff.lines(l.isOld)[l.line], true
 }
 
 // selectedColumns is the selected text columns of a row's line (whole line, not just the
@@ -262,7 +250,7 @@ func (a *App) openFoldOnScreen() {
 	oldSide := a.panes == OldPane
 	top := a.sideTop(oldSide)
 	for _, row := range a.shownRows(oldSide, top, a.bodyRows) {
-		if r := a.rows(oldSide)[row]; r.Kind == RowFold {
+		if r := a.stream.side(oldSide)[row]; r.Kind == RowFold {
 			a.openFold(r.A, r.C)
 			return
 		}
@@ -275,7 +263,7 @@ func (a *App) openFoldOnScreen() {
 func (a *App) newLineNear(oldSide bool, row int) (int, int, bool) {
 	l, ok := a.lineOf(oldSide, row)
 	if !ok {
-		rows := a.rows(oldSide)
+		rows := a.stream.side(oldSide)
 		if row < 0 || row >= len(rows) || rows[row].Kind != RowHeader {
 			return 0, 0, false
 		}
@@ -330,12 +318,7 @@ func (a *App) focus() (int, int, bool) {
 	pick := -1
 	for _, row := range shown {
 		if l, ok := a.lineOf(oldSide, row); ok {
-			state := a.files[l.file]
-			changed := state.newChanged
-			if l.isOld {
-				changed = state.oldChanged
-			}
-			if changed[l.line] {
+			if a.files[l.file].changed[sideOf(l.isOld)][l.line] {
 				pick = row
 				break
 			}
@@ -458,7 +441,7 @@ func (a *App) isSeenRepeat(index int) bool {
 // noteRow is the side and stream row where a note starts.
 func (a *App) noteRow(note int) (bool, int, bool) {
 	for _, oldSide := range []bool{false, true} {
-		if i := slices.Index(a.rows(oldSide), noteRow(note, 0)); i >= 0 {
+		if i := slices.Index(a.stream.side(oldSide), noteRow(note, 0)); i >= 0 {
 			return oldSide, i, true
 		}
 	}
@@ -509,7 +492,7 @@ func trimPrefixes(s, prefix string) string {
 // shown.
 func (a *App) lineRow(file int, oldSide bool, line int) (bool, int, bool) {
 	if !a.stream.unified {
-		if row := slices.Index(a.rows(oldSide), lineRow(file, line)); row >= 0 {
+		if row := slices.Index(a.stream.side(oldSide), lineRow(file, line)); row >= 0 {
 			return oldSide, row, true
 		}
 		return false, 0, false
@@ -556,11 +539,7 @@ func (a *App) reveal(file int, oldSide bool, line int) bool {
 // navigate scrolls to a file, or to a line (zero-based, -1 for none) of it, opening its fold
 // and showing its side.
 func (a *App) navigate(file int, oldSide bool, line int) error {
-	m := a.files[file].diff.Model
-	count := len(m.New)
-	if oldSide {
-		count = len(m.Old)
-	}
+	count := len(a.files[file].diff.lines(oldSide))
 	if line >= 0 && line >= count {
 		return fmt.Errorf("line %d is past the end (%d lines)", line+1, count)
 	}
@@ -628,7 +607,7 @@ func (a *App) nextLineRow(oldSide bool, row int, forward bool) (int, bool) {
 		return ok && l.part == 0
 	}
 	if forward {
-		for r := row + 1; r < len(a.rows(oldSide)); r++ {
+		for r := row + 1; r < len(a.stream.side(oldSide)); r++ {
 			if startsLine(r) {
 				return r, true
 			}
@@ -683,7 +662,7 @@ func (a *App) stickyFile() (int, bool) {
 
 // headerRow is the stream row of a file's title on one side.
 func (a *App) headerRow(file int, oldSide bool) int {
-	return max(slices.Index(a.rows(oldSide), headerRow(file)), 0)
+	return max(slices.Index(a.stream.side(oldSide), headerRow(file)), 0)
 }
 
 func (a *App) isSelected(oldSide bool, row int) bool {
@@ -704,7 +683,7 @@ func (a *App) shownRows(oldSide bool, top, count int) []int {
 		}
 		return out
 	}
-	rows := a.rows(oldSide)
+	rows := a.stream.side(oldSide)
 	for r := top; r < len(rows) && len(out) < count; r++ {
 		if rows[r] != gapRow {
 			out = append(out, r)
@@ -725,10 +704,7 @@ func (a *App) scrolled(position, delta int) int {
 		oldSide = true
 	}
 	leftTop, rightTop := a.stream.scroll.Tops(position)
-	top, side := rightTop, a.stream.right
-	if oldSide {
-		top, side = leftTop, a.stream.left
-	}
+	top, side := [2]int{leftTop, rightTop}[sideOf(oldSide)], a.stream.side(oldSide)
 	// Count only the rows drawn: blank rows are skipped.
 	row := top
 	left := delta

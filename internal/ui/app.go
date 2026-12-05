@@ -117,18 +117,41 @@ type FileDiff struct {
 
 // name is the file's name on one side.
 func (d *FileDiff) name(oldSide bool) string {
-	if oldSide {
-		return d.OldName
-	}
-	return d.NewName
+	return [2]string{d.OldName, d.NewName}[sideOf(oldSide)]
 }
 
 // lines are the file's lines on one side.
 func (d *FileDiff) lines(oldSide bool) []string {
+	return [2][]string{d.Model.Old, d.Model.New}[sideOf(oldSide)]
+}
+
+// sideOld and sideNew index the per-side arrays, in the order of App.sides.
+const (
+	sideOld = iota
+	sideNew
+)
+
+// sideOf is the index of a side in the per-side arrays.
+func sideOf(oldSide bool) int {
 	if oldSide {
-		return d.Model.Old
+		return sideOld
 	}
-	return d.Model.New
+	return sideNew
+}
+
+// fill sets every item of s to v.
+func fill[T any](s []T, v T) {
+	for i := range s {
+		s[i] = v
+	}
+}
+
+// span is a block's lines on one side.
+func span(b model.Block, oldSide bool) (from, to int) {
+	if oldSide {
+		return b.A0, b.A1
+	}
+	return b.B0, b.B1
 }
 
 // Settings are the viewer's options. Nil pointers and channels are options not given.
@@ -185,9 +208,8 @@ type Settings struct {
 
 // highlighted is the syntax colors for one side of one file, sent by a background goroutine.
 type highlighted struct {
-	file   int
-	isOld  bool
-	tokens []highlight.Tokens
+	file, side int
+	tokens     []highlight.Tokens
 }
 
 // highlighting is the receiving end of spawnHighlighting. Close stop to end the goroutine.
@@ -217,14 +239,14 @@ func tryRecv[T any](c <-chan T) (T, bool) {
 // redraws. Stopping the receiver stops the goroutine.
 func spawnHighlighting(files []*FileState, highlighter *highlight.Highlighter) *highlighting {
 	type job struct {
-		file     int
-		name     string
-		old, new []string
+		file  int
+		name  string
+		lines [2][]string
 	}
 	var jobs []job
 	for i, f := range files {
-		if len(f.oldTokens) == 0 || len(f.newTokens) == 0 {
-			jobs = append(jobs, job{i, f.diff.NewName, f.diff.Model.Old, f.diff.Model.New})
+		if len(f.tokens[sideOld]) == 0 || len(f.tokens[sideNew]) == 0 {
+			jobs = append(jobs, job{i, f.diff.NewName, [2][]string{f.diff.Model.Old, f.diff.Model.New}})
 		}
 	}
 	results := make(chan highlighted, 2*len(jobs))
@@ -232,17 +254,13 @@ func spawnHighlighting(files []*FileState, highlighter *highlight.Highlighter) *
 	go func() {
 		defer close(results)
 		for _, j := range jobs {
-			for _, side := range []struct {
-				isOld bool
-				lines []string
-			}{{true, j.old}, {false, j.new}} {
+			for side, lines := range j.lines {
 				select {
 				case <-stop:
 					return
 				default:
 				}
-				tokens := highlighter.Highlight(j.name, side.lines)
-				results <- highlighted{file: j.file, isOld: side.isOld, tokens: tokens}
+				results <- highlighted{j.file, side, highlighter.Highlight(j.name, lines)}
 			}
 		}
 	}()
@@ -272,23 +290,20 @@ type repeatAt struct {
 // FileState is one file of the stream, with what is known about its lines.
 type FileState struct {
 	diff FileDiff
+	// Each array holds the old side, then the new side (index with sideOf).
 	// For each line, whether a change holds it.
-	oldChanged []bool
-	newChanged []bool
+	changed [2][]bool
 	// For each line, the moved block it belongs to (an index into the app's moves), or -1.
-	oldMoved []int
-	newMoved []int
+	moved [2][]int
 	// For each block, its repeated edit and which place it is (0 for the first).
 	blockRepeat []*repeatAt
 	// Lines of the repeats after the first, drawn dimmer: the edit was already read.
-	oldSeen []bool
-	newSeen []bool
+	seen [2][]bool
 	// Each block's content hash, and whether it is marked reviewed.
 	blockHash     []string
 	blockReviewed []bool
 	// Lines of reviewed blocks, drawn dimmer.
-	oldReviewed []bool
-	newReviewed []bool
+	reviewed [2][]bool
 	// Who wrote the removed lines, once `git blame` answers.
 	oldBlame *history.Blame
 	// Added (or changed) lines that no test ran, from the coverage file.
@@ -297,41 +312,29 @@ type FileState struct {
 	coverable int
 	// Blocks that remove recent code someone else wrote.
 	blockRecent []bool
-	oldTokens   []highlight.Tokens
-	newTokens   []highlight.Tokens
+	tokens      [2][]highlight.Tokens
 	added       int
 	removed     int
 }
 
 func newFileState(diff FileDiff) *FileState {
 	m := diff.Model
-	changed := func(oldSide bool) []bool {
-		c := make([]bool, len(diff.lines(oldSide)))
-		for _, b := range m.Blocks {
-			from, to := b.B0, b.B1
-			if oldSide {
-				from, to = b.A0, b.A1
-			}
-			for line := from; line < to; line++ {
-				c[line] = true
-			}
-		}
-		return c
-	}
 	f := &FileState{
-		oldChanged:    changed(true),
-		newChanged:    changed(false),
-		oldMoved:      slices.Repeat([]int{-1}, len(m.Old)),
-		newMoved:      slices.Repeat([]int{-1}, len(m.New)),
 		blockRepeat:   make([]*repeatAt, len(m.Blocks)),
 		blockReviewed: make([]bool, len(m.Blocks)),
 		newUncovered:  make([]bool, len(m.New)),
 		blockRecent:   make([]bool, len(m.Blocks)),
-		oldReviewed:   make([]bool, len(m.Old)),
-		newReviewed:   make([]bool, len(m.New)),
-		oldSeen:       make([]bool, len(m.Old)),
-		newSeen:       make([]bool, len(m.New)),
 		diff:          diff,
+	}
+	for s, lines := range [2][]string{m.Old, m.New} {
+		f.changed[s] = make([]bool, len(lines))
+		f.moved[s] = slices.Repeat([]int{-1}, len(lines))
+		f.reviewed[s] = make([]bool, len(lines))
+		f.seen[s] = make([]bool, len(lines))
+		for _, b := range m.Blocks {
+			from, to := span(b, s == sideOld)
+			fill(f.changed[s][from:to], true)
+		}
 	}
 	for _, b := range m.Blocks {
 		f.added += b.B1 - b.B0
@@ -341,19 +344,21 @@ func newFileState(diff FileDiff) *FileState {
 	return f
 }
 
+// blockMoved is whether any line of the block is moved code.
+func (f *FileState) blockMoved(b model.Block) bool {
+	isMoved := func(m int) bool { return m >= 0 }
+	return slices.ContainsFunc(f.moved[sideOld][b.A0:b.A1], isMoved) || slices.ContainsFunc(f.moved[sideNew][b.B0:b.B1], isMoved)
+}
+
 // markRepeats finds the edits made in more than one place, leaving out moved code, and marks
 // their blocks.
 func markRepeats(files []*FileState) []repeats.Group {
-	isMoved := func(m int) bool { return m >= 0 }
-	moved := func(file *FileState, block model.Block) bool {
-		return slices.ContainsFunc(file.oldMoved[block.A0:block.A1], isMoved) || slices.ContainsFunc(file.newMoved[block.B0:block.B1], isMoved)
-	}
 	models := make([]*model.Model, len(files))
 	for i, f := range files {
 		models[i] = f.diff.Model
 	}
 	groups := repeats.Find(models, func(file, block int) bool {
-		return moved(files[file], files[file].diff.Model.Blocks[block])
+		return files[file].blockMoved(files[file].diff.Model.Blocks[block])
 	})
 	for group, found := range groups {
 		for place, p := range found.Places {
@@ -361,12 +366,8 @@ func markRepeats(files []*FileState) []repeats.Group {
 			state.blockRepeat[p.Block] = &repeatAt{group, place}
 			if place > 0 {
 				b := state.diff.Model.Blocks[p.Block]
-				for i := b.A0; i < b.A1; i++ {
-					state.oldSeen[i] = true
-				}
-				for i := b.B0; i < b.B1; i++ {
-					state.newSeen[i] = true
-				}
+				fill(state.seen[sideOld][b.A0:b.A1], true)
+				fill(state.seen[sideNew][b.B0:b.B1], true)
 			}
 		}
 	}
@@ -378,18 +379,14 @@ func markMoves(files []*FileState) []moves.Move {
 	pairs := make([]moves.FilePair, len(files))
 	for i, f := range files {
 		pairs[i] = moves.FilePair{
-			Old: moves.Side{Lines: f.diff.Model.Old, Changed: f.oldChanged},
-			New: moves.Side{Lines: f.diff.Model.New, Changed: f.newChanged},
+			Old: moves.Side{Lines: f.diff.Model.Old, Changed: f.changed[sideOld]},
+			New: moves.Side{Lines: f.diff.Model.New, Changed: f.changed[sideNew]},
 		}
 	}
 	found := moves.Find(pairs)
 	for index, m := range found {
-		for i := m.Old.Start; i < m.Old.End; i++ {
-			files[m.OldFile].oldMoved[i] = index
-		}
-		for i := m.New.Start; i < m.New.End; i++ {
-			files[m.NewFile].newMoved[i] = index
-		}
+		fill(files[m.OldFile].moved[sideOld][m.Old.Start:m.Old.End], index)
+		fill(files[m.NewFile].moved[sideNew][m.New.Start:m.New.End], index)
 	}
 	return found
 }
@@ -589,13 +586,15 @@ func splice(rows []Row, at, n int) []Row {
 	return slices.Insert(rows, at, slices.Repeat([]Row{gapRow}, n)...)
 }
 
+// side is the rows of one side.
+func (s *Stream) side(oldSide bool) []Row {
+	return [2][]Row{s.left, s.right}[sideOf(oldSide)]
+}
+
 // stickyFile is the file title to pin at the top: the file at the top of the view, unless
 // its own header row is already there.
 func (s *Stream) stickyFile(top int, oldSide bool) (int, bool) {
-	rows := s.right
-	if oldSide {
-		rows = s.left
-	}
+	rows := s.side(oldSide)
 	if top >= len(rows) || rows[top].Kind == RowHeader {
 		return 0, false
 	}
