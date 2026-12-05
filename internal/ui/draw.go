@@ -116,11 +116,8 @@ func drawLineRow(buf *Buffer, rowArea Rect, at int, r Row, app *App, paneOldSide
 	numberWidth := app.numberWidth
 	numbersRight := app.numbersRight(paneOldSide)
 	y := rowArea.Y
-	fileIndex, index := r.A, r.B
-	part := 0
-	if r.Kind == RowWrap || r.Kind == RowOld {
-		part = r.C
-	}
+	// Line rows have no part; wrap and old rows give theirs in C.
+	fileIndex, index, part := r.A, r.B, r.C
 	// The version this line is from: the side's own, or old in the unified column.
 	oldSide := paneOldSide || r.Kind == RowOld
 	// Wrapped rows show the next slice of the line; otherwise the sideways scroll.
@@ -153,18 +150,17 @@ func drawLineRow(buf *Buffer, rowArea Rect, at int, r Row, app *App, paneOldSide
 	}
 	rowStyle := theme.base()
 	if tints != nil {
-		rowStyle = theme.base().WithBg(tints.row)
+		rowStyle = rowStyle.WithBg(tints.row)
 	}
 	clearArea(buf, rowArea, rowStyle)
-	var numberStyle Style
+	numberColor := theme.muted()
 	switch {
 	case moved:
-		numberStyle = rowStyle.WithFg(theme.movedColor())
+		numberColor = theme.movedColor()
 	case changed:
-		numberStyle = rowStyle.WithFg(theme.changeColor(oldSide))
-	default:
-		numberStyle = rowStyle.WithFg(theme.muted())
+		numberColor = theme.changeColor(oldSide)
 	}
+	numberStyle := rowStyle.WithFg(numberColor)
 	var number string
 	if numbersRight {
 		number = padLeft(strconv.Itoa(index+1), int(numberWidth)-1) + " "
@@ -212,23 +208,24 @@ func drawLineRow(buf *Buffer, rowArea Rect, at int, r Row, app *App, paneOldSide
 	if index < len(tokens) {
 		lineTokens = tokens[index]
 	}
-	var change *changeStyle
-	if changed {
-		color := theme.changeColor(oldSide)
-		if moved {
-			color = theme.movedColor()
-		}
-		change = &changeStyle{color: color, tints: tints,
-			// A whole-line change, or a modified line without word matches, is all changed.
-			wholeLine: moved || len(inline[index]) == 0}
-	}
 	var words []edits.Range
 	if !moved {
 		words = inline[index]
 	}
+	var change *changeStyle
+	if changed {
+		// A whole-line change, or a modified line without word matches, is all changed.
+		change = &changeStyle{color: numberColor, tints: tints, wholeLine: len(words) == 0}
+	}
 	spans := skipColumns(styledTokens(lineTokens, words, rowStyle, change, theme), skip)
 	buf.SetLine(codeX, y, LineFrom(spans...), codeWidth)
 	line := lines[index]
+	paint := func(from, to int, paint func(*Cell)) {
+		paintColumns(buf, codeX, codeWidth, y, skip, from, to, paint)
+	}
+	paintBytes := func(b edits.Range, p func(*Cell)) {
+		paint(selection.LineWidth(line[:b.Start]), selection.LineWidth(line[:b.End]), p)
+	}
 	if found := app.search; found != nil {
 		var current *search.Match
 		if found.Current < len(found.Matches) {
@@ -241,17 +238,13 @@ func drawLineRow(buf *Buffer, rowArea Rect, at int, r Row, app *App, paneOldSide
 			if isCurrent {
 				bg = Indexed(208)
 			}
-			from, to := selection.LineWidth(line[:bytes.Start]), selection.LineWidth(line[:bytes.End])
-			paintColumns(buf, codeX, codeWidth, y, skip, from, to, func(cell *Cell) {
-				cell.SetBg(bg).SetFg(Black)
-			})
+			paintBytes(bytes, func(cell *Cell) { cell.SetBg(bg).SetFg(Black) })
 		}
 	}
 	if app.word != nil {
 		for _, bytes := range define.FindWord(line, app.word.word) {
-			from, to := selection.LineWidth(line[:bytes.Start]), selection.LineWidth(line[:bytes.End])
 			// A soft tint over what is under it, so the change colors still show.
-			paintColumns(buf, codeX, codeWidth, y, skip, from, to, func(cell *Cell) {
+			paintBytes(bytes, func(cell *Cell) {
 				if theme.selection != nil {
 					cell.SetBg(rgb(mix(clickedColor, underColor(cell, theme), clickedTint)))
 				} else {
@@ -262,8 +255,7 @@ func drawLineRow(buf *Buffer, rowArea Rect, at int, r Row, app *App, paneOldSide
 	}
 	if from, to, ok := app.selectedColumns(paneOldSide, at); ok {
 		// Selected text is lightened (or reversed), up to the end of the line.
-		to = min(to, selection.LineWidth(line))
-		paintColumns(buf, codeX, codeWidth, y, skip, from, to, func(cell *Cell) {
+		paint(from, min(to, selection.LineWidth(line)), func(cell *Cell) {
 			if theme.selection != nil {
 				cell.SetBg(rgb(mix(theme.selection.foreground, underColor(cell, theme), selectionTint)))
 			} else {
@@ -284,7 +276,7 @@ func drawNoteRow(buf *Buffer, area Rect, codeX uint16, app *App, index, part int
 	// Findings from a code review that wait for a decision are cyan, dismissed ones grey.
 	var accent Color
 	switch {
-	case index >= app.labelStart:
+	case index >= app.labelStart || note.Status == "dismissed":
 		accent = theme.muted()
 	case note.IsOpen():
 		accent = Yellow
@@ -292,8 +284,6 @@ func drawNoteRow(buf *Buffer, area Rect, codeX uint16, app *App, index, part int
 		accent = Cyan
 	case note.Status == "done":
 		accent = Green
-	case note.Status == "dismissed":
-		accent = theme.muted()
 	case note.Status == "posted":
 		accent = Blue
 	default:
@@ -315,12 +305,10 @@ func drawNoteRow(buf *Buffer, area Rect, codeX uint16, app *App, index, part int
 	default:
 		style = panel.WithFg(Green)
 	}
-	picked := app.pickedNote != nil && *app.pickedNote == index
 	bar := "▌ "
-	if picked {
+	if app.pickedNote != nil && *app.pickedNote == index {
 		bar = "█ "
 	}
-	w := satSub16(area.Width, codeX-area.X)
 	spans := []Span{Styled(bar, panel.WithFg(accent)), Styled(text, style)}
 	// An open question: say whether a Claude session is there to answer it.
 	if kind == notes.Title && note.IsQuestion() && note.IsOpen() && index < app.labelStart {
@@ -330,7 +318,7 @@ func drawNoteRow(buf *Buffer, area Rect, codeX uint16, app *App, index, part int
 			spans = append(spans, Styled(" · no Claude session is listening (ribbon wait)", panel.WithFg(theme.muted())))
 		}
 	}
-	buf.SetLine(codeX, area.Y, LineFrom(spans...), w)
+	buf.SetLine(codeX, area.Y, LineFrom(spans...), satSub16(area.Width, codeX-area.X))
 }
 
 // drawFileTitle draws one side of a file's title row: its path and its line count on that
@@ -585,30 +573,26 @@ type statusSpan = status.Span[Style]
 // this spot.
 func (a *App) statusPieces(file int, style Style) []piece {
 	theme := a.theme
-	fg := Reset
-	if b := theme.base(); b.Fg != nil {
-		fg = *b.Fg
-	}
-	strong := style.WithFg(fg).Add(Bold)
-	plain := func(text string) []statusSpan { return []statusSpan{status.Styled(text, style)} }
+	strong := style.WithFg(*theme.base().Fg).Add(Bold)
 	orange := style.WithFg(Indexed(214))
 	green := style.WithFg(theme.changeColor(false))
 	red := style.WithFg(theme.changeColor(true))
 	var pieces []piece
+	add := func(priority uint8, st Style, text string) {
+		pieces = append(pieces, status.Left(priority, []statusSpan{status.Styled(text, st)}))
+	}
 
 	// Where you are.
-	mode := ""
+	var mode string
 	switch {
 	case a.unified:
 		mode = "UNIFIED"
-	case a.panes == Both:
-		mode = ""
 	case a.panes == OldPane:
 		mode = "OLD SIDE ONLY"
-	default:
+	case a.panes == NewPane:
 		mode = "NEW SIDE ONLY"
 	}
-	pieces = append(pieces, status.Left(9, []statusSpan{status.Styled(mode, strong)}))
+	add(9, strong, mode)
 	if file >= 0 && file < len(a.files) {
 		state := a.files[file]
 		spans := []statusSpan{status.Styled(fitPath(state.diff.NewName, 40), strong)}
@@ -618,16 +602,16 @@ func (a *App) statusPieces(file int, style Style) []piece {
 		pieces = append(pieces, status.Left(10, spans))
 	}
 	if len(a.stream.blocks) > 0 {
-		pieces = append(pieces, status.Left(9, plain(fmt.Sprintf("change %d/%d", a.currentChange(), len(a.stream.blocks)))))
+		add(9, style, fmt.Sprintf("change %d/%d", a.currentChange(), len(a.stream.blocks)))
 	}
 	if f, line, ok := a.focus(); ok && f == file {
-		pieces = append(pieces, status.Left(4, plain(fmt.Sprintf("line %d", line+1))))
+		add(4, style, fmt.Sprintf("line %d", line+1))
 	}
 	if a.compared != nil {
-		pieces = append(pieces, status.Left(5, plain(*a.compared)))
+		add(5, style, *a.compared)
 	}
 	if selected := a.selectedLines(); selected > 0 {
-		pieces = append(pieces, status.Left(8, plain(fmt.Sprintf("%d %s selected", selected, plural(selected, "line")))))
+		add(8, style, fmt.Sprintf("%d %s selected", selected, plural(selected, "line")))
 	}
 	if w := a.word; w != nil {
 		uses := func(n int) string { return fmt.Sprintf("%d %s", n, plural(n, "use")) }
@@ -637,42 +621,40 @@ func (a *App) statusPieces(file int, style Style) []piece {
 		} else {
 			text = fmt.Sprintf("%s: %s old, %s new", w.word, uses(w.old), uses(w.new))
 		}
-		pieces = append(pieces, status.Left(8, []statusSpan{status.Styled(text, style.WithFg(rgb(clickedColor)))}))
+		add(8, style.WithFg(rgb(clickedColor)), text)
 	}
 
-	// What needs you.
+	// What needs you. A note is open or undecided, never both.
 	real := a.notes[:a.labelStart]
 	undecided, questions, open := 0, 0, 0
 	for i := range real {
-		n := &real[i]
-		if n.IsUndecided() {
+		switch n := &real[i]; {
+		case n.IsUndecided():
 			undecided++
-		}
-		if n.IsQuestion() && n.IsOpen() {
+		case n.IsOpen() && n.IsQuestion():
 			questions++
-		}
-		if n.IsOpen() && !n.IsQuestion() && !n.IsUndecided() {
+		case n.IsOpen():
 			open++
 		}
 	}
 	if undecided > 0 {
-		pieces = append(pieces, status.Left(8, []statusSpan{status.Styled(fmt.Sprintf("%d %s to decide", undecided, plural(undecided, "finding")), orange)}))
+		add(8, orange, fmt.Sprintf("%d %s to decide", undecided, plural(undecided, "finding")))
 	}
 	if questions > 0 {
-		pieces = append(pieces, status.Left(7, []statusSpan{status.Styled(fmt.Sprintf("%d %s waiting", questions, plural(questions, "question")), orange)}))
+		add(7, orange, fmt.Sprintf("%d %s waiting", questions, plural(questions, "question")))
 	}
 	switch {
 	case len(real) == 0:
 	case open == 0:
-		pieces = append(pieces, status.Left(7, plain(fmt.Sprintf("%d %s", len(real), plural(len(real), "note")))))
+		add(7, style, fmt.Sprintf("%d %s", len(real), plural(len(real), "note")))
 	default:
-		pieces = append(pieces, status.Left(7, plain(fmt.Sprintf("%d open %s", open, plural(open, "note")))))
+		add(7, style, fmt.Sprintf("%d open %s", open, plural(open, "note")))
 	}
 	if a.claudeWaiting {
-		pieces = append(pieces, status.Left(6, []statusSpan{status.Styled("● Claude listening", green)}))
+		add(6, green, "● Claude listening")
 	}
 	if a.pullRequest != nil {
-		pieces = append(pieces, status.Left(7, plain(fmt.Sprintf("PR #%d", a.pullRequest.Number))))
+		add(7, style, fmt.Sprintf("PR #%d", a.pullRequest.Number))
 	}
 	if a.checks != nil {
 		checks := *a.checks
@@ -683,7 +665,7 @@ func (a *App) statusPieces(file int, style Style) []piece {
 		case strings.ContainsRune(checks, '✓'):
 			color = green
 		}
-		pieces = append(pieces, status.Left(6, []statusSpan{status.Styled(checks, color)}))
+		add(6, color, checks)
 	}
 
 	// Progress and data.
@@ -696,17 +678,17 @@ func (a *App) statusPieces(file int, style Style) []piece {
 		pieces = append(pieces, status.Left(6, []statusSpan{status.Styled(status.Bar(done, total, 6), color), status.Styled(fmt.Sprintf(" %d/%d reviewed", done, total), style)}))
 	}
 	if a.tour != nil && len(a.tour.Stops) > 0 {
-		var text string
+		text := fmt.Sprintf("tour of %d stops", len(a.tour.Stops))
 		if a.tourStop != nil {
 			text = fmt.Sprintf("tour %d/%d", *a.tourStop+1, len(a.tour.Stops))
-		} else {
-			text = fmt.Sprintf("tour of %d stops", len(a.tour.Stops))
 		}
-		pieces = append(pieces, status.Left(5, plain(text)))
+		add(5, style, text)
 	}
-	coverable, uncovered := 0, 0
+	coverable, uncovered, added, removed := 0, 0, 0, 0
 	for _, f := range a.files {
 		coverable += f.coverable
+		added += f.added
+		removed += f.removed
 		for _, u := range f.newUncovered {
 			if u {
 				uncovered++
@@ -723,32 +705,26 @@ func (a *App) statusPieces(file int, style Style) []piece {
 		if uncovered > 0 {
 			color = orange
 		}
-		pieces = append(pieces, status.Left(4, []statusSpan{status.Styled(fmt.Sprintf("%d%% tested%s", percent, stale), color)}))
-	}
-	added, removed := 0, 0
-	for _, f := range a.files {
-		added += f.added
-		removed += f.removed
+		add(4, color, fmt.Sprintf("%d%% tested%s", percent, stale))
 	}
 	pieces = append(pieces, status.Left(3, []statusSpan{status.Styled(fmt.Sprintf("+%d", added), green), status.Styled(" ", style), status.Styled(fmt.Sprintf("−%d", removed), red)}))
 	if a.watching {
-		pieces = append(pieces, status.Left(4, plain("live, updated "+status.Ago(elapsedSeconds(a.updated)))))
+		add(4, style, "live, updated "+status.Ago(elapsedSeconds(a.updated)))
 	}
 	if n := len(a.moves); n > 0 {
-		pieces = append(pieces, status.Left(2, plain(fmt.Sprintf("%d %s", n, plural(n, "move")))))
+		add(2, style, fmt.Sprintf("%d %s", n, plural(n, "move")))
 	}
 	if n := len(a.repeats); n > 0 {
-		pieces = append(pieces, status.Left(2, plain(fmt.Sprintf("%d repeated %s", n, plural(n, "edit")))))
+		add(2, style, fmt.Sprintf("%d repeated %s", n, plural(n, "edit")))
 	}
 	if a.hscroll > 0 {
-		pieces = append(pieces, status.Left(1, plain(fmt.Sprintf("col %d", a.hscroll+1))))
+		add(1, style, fmt.Sprintf("col %d", a.hscroll+1))
 	}
 
 	// Keys for this spot, the most useful first; the key list always.
 	keys := a.hereKeys()
-	count := len(keys)
 	for i, k := range keys {
-		pieces = append(pieces, status.Right(uint8(5+min(count-i, 3)), []statusSpan{status.Styled(k[0], strong), status.Styled(" "+k[1], style)}))
+		pieces = append(pieces, status.Right(uint8(5+min(len(keys)-i, 3)), []statusSpan{status.Styled(k[0], strong), status.Styled(" "+k[1], style)}))
 	}
 	pieces = append(pieces, status.Right(10, []statusSpan{status.Styled("K", strong), status.Styled(" keys", style)}))
 	return pieces
@@ -818,14 +794,13 @@ func (a *App) hereKeys() [][2]string {
 	hasKey := func(key string) bool {
 		return slices.ContainsFunc(keys, func(k [2]string) bool { return k[0] == key })
 	}
-	hasU := hasKey("U")
 	if !hasKey("F") && anyUndecided(a.notes[:a.labelStart]) {
 		keys = append([][2]string{{"F", "next finding"}}, keys...)
 	}
 	if a.tourStop == nil && a.tour != nil && len(a.tour.Stops) > 0 {
 		keys = append(keys, [2]string{"t", "tour"})
 	}
-	if !hasU && slices.ContainsFunc(a.files, func(f *FileState) bool { return slices.Contains(f.newUncovered, true) }) {
+	if !hasKey("U") && slices.ContainsFunc(a.files, func(f *FileState) bool { return slices.Contains(f.newUncovered, true) }) {
 		keys = append(keys, [2]string{"U", "next untested"})
 	}
 	return keys

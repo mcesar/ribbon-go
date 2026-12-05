@@ -122,6 +122,14 @@ func (d *FileDiff) name(oldSide bool) string {
 	return d.NewName
 }
 
+// lines are the file's lines on one side.
+func (d *FileDiff) lines(oldSide bool) []string {
+	if oldSide {
+		return d.Model.Old
+	}
+	return d.Model.New
+}
+
 // Settings are the viewer's options. Nil pointers and channels are options not given.
 type Settings struct {
 	// Graphics nil: use Kitty graphics when the terminal answers the Kitty query, or KittyHint
@@ -193,13 +201,14 @@ func (h *highlighting) close() {
 	}
 }
 
-// tryRecv is try_recv: a result when one is waiting.
-func (h *highlighting) tryRecv() (highlighted, bool) {
+// tryRecv is a value when one is waiting on c. False when none is, or c is nil or closed.
+func tryRecv[T any](c <-chan T) (T, bool) {
 	select {
-	case done, ok := <-h.results:
-		return done, ok
+	case v, ok := <-c:
+		return v, ok
 	default:
-		return highlighted{}, false
+		var zero T
+		return zero, false
 	}
 }
 
@@ -296,11 +305,7 @@ type FileState struct {
 func newFileState(diff FileDiff) *FileState {
 	m := diff.Model
 	changed := func(oldSide bool) []bool {
-		n := len(m.New)
-		if oldSide {
-			n = len(m.Old)
-		}
-		c := make([]bool, n)
+		c := make([]bool, len(diff.lines(oldSide)))
 		for _, b := range m.Blocks {
 			from, to := b.B0, b.B1
 			if oldSide {
@@ -500,11 +505,12 @@ func newStream(files []*FileState, context int, opened map[foldKey]bool, wrap in
 			}
 		}
 		display := model.WithOpen(file.diff.Model, context, &open)
-		row := func(oldSide bool) func(at int, item model.Item) Row {
-			return func(at int, item model.Item) Row {
+		toRows := func(items []model.Item, oldSide bool) []Row {
+			rows := make([]Row, len(items))
+			for at, item := range items {
 				switch item.Kind {
 				case model.ItemLine:
-					return lineRow(index, item.N)
+					rows[at] = lineRow(index, item.N)
 				case model.ItemFold:
 					start := noFold
 					for _, f := range display.Folds {
@@ -517,54 +523,40 @@ func newStream(files []*FileState, context int, opened map[foldKey]bool, wrap in
 							break
 						}
 					}
-					return foldRow(index, item.N, start)
+					rows[at] = foldRow(index, item.N, start)
 				default:
-					return gapRow
+					rows[at] = gapRow
 				}
-			}
-		}
-		toRows := func(items []model.Item, oldSide bool) []Row {
-			f := row(oldSide)
-			rows := make([]Row, len(items))
-			for i, item := range items {
-				rows[i] = f(i, item)
 			}
 			return rows
 		}
-		fileLeft := toRows(display.Left, true)
-		fileRight := toRows(display.Right, false)
-		fileScrollBlocks := slices.Clone(display.ScrollBlocks)
-		fileBlocks := slices.Clone(display.Blocks)
+		// WithOpen gives fresh block slices, so they can change in place.
+		fileLeft, fileRight := toRows(display.Left, true), toRows(display.Right, false)
+		fileBlocks, fileScrollBlocks := display.Blocks, display.ScrollBlocks
 
 		if unified {
+			// Both sides show the same rows, and the unified layout scrolls with no blocks.
 			rows, ub := unifiedRows(fileLeft, fileRight, display.Blocks, display.ScrollBlocks)
-			rows = expandUnified(file, wrap, fileNotes, rows, ub)
-			start := len(right)
-			for _, b := range ub {
-				blocks = append(blocks, model.Block{A0: b.A0 + start, A1: b.A1 + start, B0: b.B0 + start, B1: b.B1 + start})
+			fileLeft = expandUnified(file, wrap, fileNotes, rows, ub)
+			fileRight, fileBlocks, fileScrollBlocks = fileLeft, ub, nil
+		} else {
+			// Pad the shorter side with blank rows right after the file's last change, so both
+			// sides end the file on the same row and the next file header lines up. The
+			// padding belongs to the last change for scrolling, but not to its ribbon.
+			if n := len(fileScrollBlocks); n > 0 {
+				last := &fileScrollBlocks[n-1]
+				shortfall := absDiff(len(fileLeft), len(fileRight))
+				if len(fileLeft) < len(fileRight) {
+					fileLeft = splice(fileLeft, last.A1, shortfall)
+					last.A1 += shortfall
+				} else {
+					fileRight = splice(fileRight, last.B1, shortfall)
+					last.B1 += shortfall
+				}
 			}
-			left = append(left, rows...)
-			right = append(right, rows...)
-			continue
-		}
-
-		// Pad the shorter side with blank rows right after the file's last change, so both
-		// sides end the file on the same row and the next file header lines up. The padding
-		// belongs to the last change for scrolling, but not to its ribbon.
-		if n := len(fileScrollBlocks); n > 0 {
-			last := &fileScrollBlocks[n-1]
-			shortfall := absDiff(len(fileLeft), len(fileRight))
-			if len(fileLeft) < len(fileRight) {
-				fileLeft = splice(fileLeft, last.A1, shortfall)
-				last.A1 += shortfall
-			} else {
-				fileRight = splice(fileRight, last.B1, shortfall)
-				last.B1 += shortfall
+			if wrap > 0 || len(fileNotes) > 0 {
+				fileLeft, fileRight = expandRows(file, wrap, fileNotes, fileLeft, fileRight, fileBlocks, fileScrollBlocks)
 			}
-		}
-
-		if wrap > 0 || len(fileNotes) > 0 {
-			fileLeft, fileRight = expandRows(file, wrap, fileNotes, fileLeft, fileRight, fileBlocks, fileScrollBlocks)
 		}
 
 		leftStart, rightStart := len(left), len(right)
@@ -702,26 +694,15 @@ func expandUnified(file *FileState, wrap int, fileNotes []NoteRows, rows []Row, 
 	if wrap == 0 && len(fileNotes) == 0 {
 		return rows
 	}
-	m := file.diff.Model
 	var out []Row
 	var at []int
 	for _, row := range rows {
 		at = append(at, len(out))
-		var isOld bool
-		switch row.Kind {
-		case RowLine:
-			isOld = false
-		case RowOld:
-			isOld = true
-		default:
+		if row.Kind != RowLine && row.Kind != RowOld {
 			out = append(out, row)
 			continue
 		}
-		part := wrapRow
-		if isOld {
-			part = oldRow
-		}
-		out = append(out, lineRows(m, wrap, fileNotes, row, isOld, part)...)
+		out = append(out, lineRows(&file.diff, wrap, fileNotes, row, row.Kind == RowOld)...)
 	}
 	at = append(at, len(out))
 	for i, b := range blocks {
@@ -730,17 +711,17 @@ func expandUnified(file *FileState, wrap int, fileNotes []NoteRows, rows []Row, 
 	return out
 }
 
-// lineRows is the rows of one line: the line, a row made by part for each wrapped piece after
-// the first, and the rows of the line's notes.
-func lineRows(m *model.Model, wrap int, fileNotes []NoteRows, row Row, isOld bool, part func(file, line, part int) Row) []Row {
+// lineRows is the rows of one line: the line, a row for each wrapped piece after the first (an
+// old row in the unified column, else a wrap row), and the rows of the line's notes.
+func lineRows(d *FileDiff, wrap int, fileNotes []NoteRows, row Row, isOld bool) []Row {
 	f, line := row.A, row.B
 	rows := []Row{row}
 	if wrap > 0 {
-		lines := m.New
-		if isOld {
-			lines = m.Old
+		part := wrapRow
+		if row.Kind == RowOld {
+			part = oldRow
 		}
-		for p := 1; p < wrapParts(lines[line], wrap); p++ {
+		for p := 1; p < wrapParts(d.lines(isOld)[line], wrap); p++ {
 			rows = append(rows, part(f, line, p))
 		}
 	}
@@ -759,19 +740,14 @@ func lineRows(m *model.Model, wrap int, fileNotes []NoteRows, row Row, isOld boo
 // level pairs: both get as many rows as the taller of the two, so they stay level (lines that
 // only look equal, with `-w`, can wrap differently). Blocks move to match.
 func expandRows(file *FileState, wrap int, fileNotes []NoteRows, left, right []Row, blocks, scrollBlocks []model.Block) ([]Row, []Row) {
-	m := file.diff.Model
 	rowsOf := func(row Row, oldSide bool) []Row {
 		if row.Kind != RowLine {
 			return []Row{row}
 		}
-		return lineRows(m, wrap, fileNotes, row, oldSide, wrapRow)
+		return lineRows(&file.diff, wrap, fileNotes, row, oldSide)
 	}
 	push := func(out []Row, rows []Row, height int) []Row {
-		out = append(out, rows...)
-		for range height - len(rows) {
-			out = append(out, gapRow)
-		}
-		return out
+		return append(append(out, rows...), slices.Repeat([]Row{gapRow}, height-len(rows))...)
 	}
 	var newLeft, newRight []Row
 	// Old row -> new row, with one entry past the end.
@@ -794,13 +770,11 @@ func expandRows(file *FileState, wrap int, fileNotes []NoteRows, left, right []R
 		// Each side of a change grows on its own.
 		for _, row := range left[a:block.A1] {
 			leftMap = append(leftMap, len(newLeft))
-			rows := rowsOf(row, true)
-			newLeft = push(newLeft, rows, len(rows))
+			newLeft = append(newLeft, rowsOf(row, true)...)
 		}
 		for _, row := range right[b:block.B1] {
 			rightMap = append(rightMap, len(newRight))
-			rows := rowsOf(row, false)
-			newRight = push(newRight, rows, len(rows))
+			newRight = append(newRight, rowsOf(row, false)...)
 		}
 		a, b = block.A1, block.B1
 	}

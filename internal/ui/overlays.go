@@ -115,9 +115,9 @@ func drawDefinition(buf *Buffer, area Rect, app *App, view *DefinitionView) {
 		last = fmt.Sprintf("last changed %s by %s in %s: %s",
 			history.Age(commit.Time, time.Now()), commit.Author, commit.ShortID(), commit.Summary)
 	}
-	lead := " · "
-	if len(info) == 0 {
-		lead = " "
+	lead := " "
+	if inDiff {
+		lead = " · "
 	}
 	info = append(info, Styled(lead+last, frame.WithFg(theme.muted())))
 	buf.SetLine(rect.X, rect.Y+1, LineFrom(info...), rect.Width)
@@ -130,21 +130,19 @@ func drawDefinition(buf *Buffer, area Rect, app *App, view *DefinitionView) {
 		if index >= len(view.tokens) {
 			break
 		}
-		tokens := view.tokens[index]
 		y := rect.Y + definitionHeader + uint16(row)
 		number := definition.First + index
-		isChanged := inDiff && slices.Contains(changed, index)
 		var numberStyle Style
 		switch {
-		case isChanged:
+		case slices.Contains(changed, index):
 			numberStyle = bold.WithFg(theme.changeColor(view.oldSide))
 		case number == definition.Line:
 			numberStyle = bold
 		default:
 			numberStyle = frame.WithFg(theme.muted())
 		}
-		spans := []Span{Styled(" "+padLeft(strconv.Itoa(number), numberWidth)+"  ", numberStyle)}
-		spans = append(spans, styledTokens(tokens, nil, frame, nil, theme)...)
+		spans := append([]Span{Styled(" "+padLeft(strconv.Itoa(number), numberWidth)+"  ", numberStyle)},
+			styledTokens(view.tokens[index], nil, frame, nil, theme)...)
 		buf.SetLine(rect.X, y, LineFrom(spans...), rect.Width)
 	}
 	var keys []string
@@ -229,14 +227,12 @@ func drawPicker(buf *Buffer, area Rect, app *App, selected int) {
 		added += file.added
 		removed += file.removed
 	}
-	var head, tail string
-	if app.pickerFilter == "" {
-		head = fmt.Sprintf(" %d %s  ", count, noun)
-		tail = "  (type to filter, ↑/↓ move, Enter open, Esc close)"
-	} else {
-		head = fmt.Sprintf(" %d/%d %s  ", len(shown), count, noun)
+	counted, tail := strconv.Itoa(count), "  (type to filter, ↑/↓ move, Enter open, Esc close)"
+	if app.pickerFilter != "" {
+		counted = fmt.Sprintf("%d/%d", len(shown), count)
 		tail = fmt.Sprintf("  filter: %s█   (Esc clears)", app.pickerFilter)
 	}
+	head := " " + counted + " " + noun + "  "
 	title := LineFrom(
 		Styled(head, bold),
 		Styled(fmt.Sprintf("%d %s  ", changes, plural(changes, "change")), bold.WithFg(theme.muted())),
@@ -522,11 +518,7 @@ func (a *App) goToDefinition(inDiff bool) {
 	last := definition.First + len(definition.Lines) - 1
 	// In the diff when the lines are there: the diff can be older than the files on disk.
 	file := slices.IndexFunc(a.files, func(f *FileState) bool {
-		lines := f.diff.Model.New
-		if view.oldSide {
-			lines = f.diff.Model.Old
-		}
-		return f.diff.name(view.oldSide) == definition.Path && last <= len(lines)
+		return f.diff.name(view.oldSide) == definition.Path && last <= len(f.diff.lines(view.oldSide))
 	})
 	if inDiff && file >= 0 {
 		if err := a.selectLines(file, view.oldSide, definition.Line, last); err != nil {
@@ -581,9 +573,6 @@ func (a *App) applyHelpKey(key KeyEvent, first int) {
 
 // applyPicker is a key in the file list.
 func (a *App) applyPicker(key KeyEvent, selected int) {
-	if key.Kind == Release {
-		return
-	}
 	ctrl := key.ctrl()
 	count := len(a.pickerFiles())
 	last := max(count-1, 0)

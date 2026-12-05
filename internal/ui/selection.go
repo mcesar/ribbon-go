@@ -13,6 +13,7 @@ import (
 
 	"ribbon/internal/config"
 	"ribbon/internal/define"
+	"ribbon/internal/model"
 	"ribbon/internal/search"
 	selection "ribbon/internal/select"
 )
@@ -66,35 +67,26 @@ func (a *App) changeText() (text string, what string, ok bool) {
 	if current == 0 {
 		return "", "", false
 	}
-	index := -1
-	if a.selection != nil {
-		start, _ := a.selection.Bounds()
-		row := start[0]
-		for i, b := range a.stream.blocks {
+	index := current - 1
+	if s := a.selection; s != nil {
+		start, _ := s.Bounds()
+		if i := slices.IndexFunc(a.stream.blocks, func(b model.Block) bool {
 			from, to := b.B0, b.B1
-			if a.selection.OldSide {
+			if s.OldSide {
 				from, to = b.A0, b.A1
 			}
-			if from <= row && row < to {
-				index = i
-				break
-			}
+			return from <= start[0] && start[0] < to
+		}); i >= 0 {
+			index = i
 		}
 	}
-	if index < 0 {
-		index = current - 1
-	}
-	if index >= len(a.stream.blocks) {
-		return "", "", false
-	}
 	block := a.stream.blocks[index]
-	type fileLine struct{ file, line int }
 	// A side's lines in the change (in the unified column, the old or new ones).
-	lines := func(oldSide bool, from, to int) []fileLine {
-		var out []fileLine
+	lines := func(oldSide bool, from, to int) []lineRef {
+		var out []lineRef
 		for r := from; r < to; r++ {
 			if l, ok := a.lineOf(oldSide, r); ok && l.part == 0 && l.isOld == oldSide {
-				out = append(out, fileLine{l.file, l.line})
+				out = append(out, l)
 			}
 		}
 		return out
@@ -109,15 +101,12 @@ func (a *App) changeText() (text string, what string, ok bool) {
 	default:
 		return "", "", false
 	}
-	m := a.files[file].diff.Model
-	texts := func(oldSide bool, lines []fileLine) []string {
-		out := make([]string, 0, len(lines))
-		for _, l := range lines {
-			if oldSide {
-				out = append(out, m.Old[l.line])
-			} else {
-				out = append(out, m.New[l.line])
-			}
+	diff := a.files[file].diff
+	texts := func(oldSide bool, lines []lineRef) []string {
+		side := diff.lines(oldSide)
+		out := make([]string, len(lines))
+		for i, l := range lines {
+			out[i] = side[l.line]
 		}
 		return out
 	}
@@ -130,7 +119,7 @@ func (a *App) changeText() (text string, what string, ok bool) {
 		}
 	}
 	// Where an empty side sits: after the last line above it on that side.
-	start := func(oldSide bool, lines []fileLine, firstRow int) int {
+	start := func(oldSide bool, lines []lineRef, firstRow int) int {
 		if len(lines) > 0 {
 			return lines[0].line + 1
 		}
@@ -144,7 +133,6 @@ func (a *App) changeText() (text string, what string, ok bool) {
 		}
 		return 0
 	}
-	diff := a.files[file].diff
 	var patch strings.Builder
 	fmt.Fprintf(&patch, "--- a/%s\n+++ b/%s\n@@ -%d,%d +%d,%d @@\n",
 		diff.OldName,
@@ -164,9 +152,6 @@ func (a *App) changeText() (text string, what string, ok bool) {
 
 // applyCopyMenu is the key after `y` without a selection.
 func (a *App) applyCopyMenu(key KeyEvent) {
-	if key.Kind == Release {
-		return
-	}
 	a.copyMenu = false
 	focusFile, focusLine, hasFocus := a.focus()
 	file := a.currentFile()
@@ -227,9 +212,6 @@ func (a *App) requestEdit() {
 
 // applyGotoKey is typing after `:`.
 func (a *App) applyGotoKey(key KeyEvent) {
-	if key.Kind == Release {
-		return
-	}
 	text := a.gotoText
 	if text == nil {
 		return
@@ -311,11 +293,7 @@ func (a *App) startVisual() {
 		start, _ := a.selection.Bounds()
 		oldSide, row, found = a.selection.OldSide, start[0], true
 	} else {
-		leftTop, rightTop := a.stream.scroll.Tops(a.position)
-		top := rightTop
-		if oldSide {
-			top = leftTop
-		}
+		top := a.sideTop(oldSide)
 		shown := a.shownRows(oldSide, top, max(a.bodyRows, 1))
 		for _, r := range shown {
 			if l, ok := a.lineOf(oldSide, r); ok {
@@ -352,9 +330,6 @@ func (a *App) startVisual() {
 // o swaps its two ends, J/K move the whole selection by one line. The view follows the end.
 // Returns false for keys that are not about the selection.
 func (a *App) applyVisualKey(key KeyEvent) bool {
-	if key.Kind == Release {
-		return true
-	}
 	oldSide, anchor := a.visualAnchor.oldSide, a.visualAnchor.row
 	head := anchor
 	if a.selection != nil {
@@ -453,17 +428,22 @@ func (a *App) sideArea(oldSide bool) Rect {
 	return a.sides[1]
 }
 
+// sideTop is the first stream row shown on one side.
+func (a *App) sideTop(oldSide bool) int {
+	leftTop, rightTop := a.stream.scroll.Tops(a.position)
+	if oldSide {
+		return leftTop
+	}
+	return rightTop
+}
+
 // showMatch scrolls so the current match is on screen, when it is not already.
 func (a *App) showMatch() {
 	if a.search == nil || a.search.Current < 0 || a.search.Current >= len(a.search.Matches) {
 		return
 	}
 	m := a.search.Matches[a.search.Current]
-	leftTop, rightTop := a.stream.scroll.Tops(a.position)
-	top := rightTop
-	if m.OldSide {
-		top = leftTop
-	}
+	top := a.sideTop(m.OldSide)
 	line, ok := a.lineAt(m.OldSide, m.Row)
 	if !ok {
 		return
@@ -514,9 +494,6 @@ func (a *App) applySearchKey(key KeyEvent) {
 	if found == nil {
 		return
 	}
-	if key.Kind == Release {
-		return
-	}
 	ctrl := key.ctrl()
 	origin := found.Origin
 	var cancel bool
@@ -562,11 +539,7 @@ func (a *App) applySearchKey(key KeyEvent) {
 func (a *App) cellAt(oldSide bool, x, y uint16) (int, int) {
 	area := a.sideArea(oldSide)
 	codeX, codeWidth := codeArea(area, a.numberWidth, a.numbersRight(oldSide))
-	leftTop, rightTop := a.stream.scroll.Tops(a.position)
-	top := rightTop
-	if oldSide {
-		top = leftTop
-	}
+	top := a.sideTop(oldSide)
 	row := int(min(satSub16(y, area.Y), satSub16(area.Height, 1)))
 	column := int(min(satSub16(x, codeX), satSub16(codeWidth, 1)))
 	// The pinned title stands for the file's own title row.
@@ -610,49 +583,37 @@ func (a *App) selectWithMouse(mouse MouseEvent) bool {
 	left := mouse.Button == ButtonLeft
 	switch {
 	case mouse.Kind == MouseDown && left:
-		var oldSide, hasSide bool
-		if inside(a.sides[0]) {
-			oldSide, hasSide = true, true
-		} else if inside(a.sides[1]) {
-			oldSide, hasSide = false, true
+		oldSide := inside(a.sides[0])
+		if !oldSide && !inside(a.sides[1]) {
+			a.gutter, a.selection, a.dragging = false, nil, false
+			return true
 		}
+		row, column := a.cellAt(oldSide, mouse.Column, mouse.Row)
+		l, onLine := a.lineOf(oldSide, row)
 		// A click on a line number picks that whole line; Shift extends the lines picked
 		// before, and a drag on the numbers picks more.
-		if hasSide && a.onLineNumber(oldSide, mouse.Column) {
-			row, _ := a.cellAt(oldSide, mouse.Column, mouse.Row)
-			if _, ok := a.lineOf(oldSide, row); ok {
-				extend := mouse.Modifiers&config.ModShift != 0 && a.gutter && a.selection != nil && a.selection.OldSide == oldSide
-				if !extend {
-					a.visualAnchor = sideRow{oldSide, row}
-				}
-				a.setVisualHead(row)
-				a.gutter = true
-				a.dragging = true
-				return true
+		if onLine && a.onLineNumber(oldSide, mouse.Column) {
+			extend := mouse.Modifiers&config.ModShift != 0 && a.gutter && a.selection != nil && a.selection.OldSide == oldSide
+			if !extend {
+				a.visualAnchor = sideRow{oldSide, row}
 			}
+			a.setVisualHead(row)
+			a.gutter, a.dragging = true, true
+			return true
 		}
 		// Remember the word clicked, for `i`; Ctrl-click or Alt-click looks it up at once.
-		if hasSide {
-			row, column := a.cellAt(oldSide, mouse.Column, mouse.Row)
-			a.clicked = nil
-			if l, ok := a.lineOf(oldSide, row); ok {
-				a.clicked = &clickedPlace{l.isOld, l.file, l.line, column}
-			}
-			if a.clicked != nil && mouse.Modifiers&(config.ModControl|config.ModAlt) != 0 {
-				a.selection = nil
-				a.dragging = false
+		a.clicked = nil
+		if onLine {
+			a.clicked = &clickedPlace{l.isOld, l.file, l.line, column}
+			if mouse.Modifiers&(config.ModControl|config.ModAlt) != 0 {
+				a.selection, a.dragging = nil, false
 				a.showDefinition()
 				return true
 			}
 		}
-		a.gutter = false
-		a.selection = nil
-		if hasSide {
-			row, column := a.cellAt(oldSide, mouse.Column, mouse.Row)
-			cell := [2]int{row, column}
-			a.selection = &selection.Selection{OldSide: oldSide, Anchor: cell, Head: cell}
-		}
-		a.dragging = a.selection != nil
+		cell := [2]int{row, column}
+		a.gutter, a.dragging = false, true
+		a.selection = &selection.Selection{OldSide: oldSide, Anchor: cell, Head: cell}
 		return true
 	case mouse.Kind == MouseDrag && left && a.dragging:
 		if a.selection == nil {
@@ -682,21 +643,17 @@ func (a *App) selectWithMouse(mouse MouseEvent) bool {
 			return true
 		}
 		s := *a.selection
-		rows := a.rows(s.OldSide)
-		atFold := s.Anchor[0] >= 0 && s.Anchor[0] < len(rows) && rows[s.Anchor[0]].Kind == RowFold
-		switch {
-		// A click on a fold opens it.
-		case s.Anchor == s.Head && atFold:
-			a.selection = nil
-			fold := rows[s.Anchor[0]]
-			a.openFold(fold.A, fold.C)
-		// A click without a drag clears the old selection, and highlights the word clicked
-		// (again: no longer).
-		case s.Anchor == s.Head:
-			a.selection = nil
-			a.highlightClickedWord()
-		default:
+		if s.Anchor != s.Head {
 			a.copySelection()
+			return true
+		}
+		// A click on a fold opens it. A click without a drag clears the old selection, and
+		// highlights the word clicked (again: no longer).
+		a.selection = nil
+		if rows, r := a.rows(s.OldSide), s.Anchor[0]; r >= 0 && r < len(rows) && rows[r].Kind == RowFold {
+			a.openFold(rows[r].A, rows[r].C)
+		} else {
+			a.highlightClickedWord()
 		}
 		return true
 	}
@@ -709,11 +666,7 @@ func (a *App) clickedWord() (string, bool) {
 	if c == nil || c.file < 0 || c.file >= len(a.files) {
 		return "", false
 	}
-	m := a.files[c.file].diff.Model
-	lines := m.New
-	if c.oldSide {
-		lines = m.Old
-	}
+	lines := a.files[c.file].diff.lines(c.oldSide)
 	if c.line < 0 || c.line >= len(lines) {
 		return "", false
 	}
@@ -822,9 +775,6 @@ func (a *App) horizontal(event Event) (int, bool) {
 	switch event.Kind {
 	case EventKey:
 		key := event.Key
-		if key.Kind == Release {
-			return 0, false
-		}
 		switch {
 		case isChar(key, 'l') || isCode(key, config.KeyRight):
 			return now + step, true

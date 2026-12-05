@@ -146,13 +146,10 @@ func pickLoop(title string, lines []string) (int, bool, error) {
 		if err != nil {
 			return 0, false, err
 		}
-		if event.Kind != EventKey {
+		if event.Kind != EventKey || event.Key.Kind == Release {
 			continue
 		}
 		key := event.Key
-		if key.Kind == Release {
-			continue
-		}
 		ctrl := key.ctrl()
 		switch {
 		case isCode(key, config.KeyEsc), isChar(key, 'c') && ctrl:
@@ -256,7 +253,6 @@ func eventLoop(diffs []FileDiff, settings Settings, graphics Graphics, terminalC
 		context:        settings.Context,
 		scrollOff:      settings.ScrollOff,
 		keys:           slices.Clone(settings.Keys),
-		visualAnchor:   sideRow{false, 0},
 		layoutMode:     settings.Layout,
 		splitPanes:     Both,
 		theme:          newTheme(settings.Highlighter, terminalColors),
@@ -268,10 +264,8 @@ func eventLoop(diffs []FileDiff, settings Settings, graphics Graphics, terminalC
 		wrap:           settings.Wrap,
 		notesFile:      settings.NotesFile,
 		agentFile:      settings.AgentContext,
-		editorColumns:  40,
 		moves:          found,
 		repeats:        groups,
-		reviewed:       reviewed.Load(reviewed.ReviewedFile(settings.NotesFile)),
 		reviewedFile:   reviewed.ReviewedFile(settings.NotesFile),
 		oldRevision:    settings.OldRevision,
 		newRevision:    settings.NewRevision,
@@ -288,13 +282,16 @@ func eventLoop(diffs []FileDiff, settings Settings, graphics Graphics, terminalC
 		updated:        time.Now(),
 		claudeWaiting:  notes.ClaudeWaiting(settings.NotesFile),
 		answering:      notes.Answering(settings.NotesFile),
-		helpHeight:     1,
 	}
-	reloadFiles := func(diffs []FileDiff) {
-		if app.reload(diffs) {
-			highlights.close()
-			highlights = spawnHighlighting(app.files, settings.Highlighter)
+	app.reviewed = reviewed.Load(app.reviewedFile)
+	// reloadFiles is false when diffs is empty and nothing changed.
+	reloadFiles := func(diffs []FileDiff) bool {
+		if !app.reload(diffs) {
+			return false
 		}
+		highlights.close()
+		highlights = spawnHighlighting(app.files, settings.Highlighter)
+		return true
 	}
 	app.loadNotes()
 	app.markReviewed()
@@ -318,32 +315,17 @@ func eventLoop(diffs []FileDiff, settings Settings, graphics Graphics, terminalC
 			return Quit, err
 		}
 		area := NewRect(0, 0, w, h)
-		var unified bool
-		switch app.layoutMode {
-		case Unified:
-			unified = true
-		case Split:
-			unified = false
-		default:
-			unified = area.Width < autoUnifiedBelow
-		}
-		app.setUnified(unified)
+		app.setUnified(app.layoutMode == Unified || (app.layoutMode != Split && area.Width < autoUnifiedBelow))
 		parts := layout(area, app.panes)
 		bodyRows := int(parts.left.Height)
-		// Wrapping follows the width of the code on screen; both sides wrap at the same width.
-		sideWidth := func(side Rect, oldSide bool) int {
-			_, cw := codeArea(side, app.numberWidth, app.numbersRight(oldSide))
-			return int(cw)
+		// Wrapping follows the width of the code on screen. Both sides have the same width, so
+		// they wrap at the same width.
+		shownSide := parts.left
+		if app.panes == NewPane {
+			shownSide = parts.right
 		}
-		var columns int
-		switch app.panes {
-		case Both:
-			columns = min(sideWidth(parts.left, true), sideWidth(parts.right, false))
-		case OldPane:
-			columns = sideWidth(parts.left, true)
-		default:
-			columns = sideWidth(parts.right, false)
-		}
+		app.codeWidth = int(satSub16(shownSide.Width, app.numberWidth+1))
+		columns := app.codeWidth
 		wrapWidth := 0
 		if app.wrap {
 			wrapWidth = columns
@@ -364,11 +346,6 @@ func eventLoop(diffs []FileDiff, settings Settings, graphics Graphics, terminalC
 		cellWidth, cellHeight := cellPixels(area.Width, area.Height)
 		view := ribbons.View{LeftTop: leftTop, RightTop: rightTop, Columns: parts.ribbons.Width, Rows: parts.ribbons.Height, CellWidth: cellWidth, CellHeight: cellHeight}
 		file := app.currentFile()
-		shownSide := parts.left
-		if app.panes == NewPane {
-			shownSide = parts.right
-		}
-		app.codeWidth = int(satSub16(shownSide.Width, app.numberWidth+1))
 		app.sides = [2]Rect{parts.left, parts.right}
 		app.bodyRows = bodyRows
 
@@ -378,14 +355,10 @@ func eventLoop(diffs []FileDiff, settings Settings, graphics Graphics, terminalC
 			drawSide(buf, parts.right, rightTop, app, false)
 			// Pin the current file's title over the first row, like a pull request page.
 			if sticky, ok := app.stickyFile(); ok {
-				for _, side := range []struct {
-					area    Rect
-					oldSide bool
-				}{{parts.left, true}, {parts.right, false}} {
-					selected := app.isSelected(side.oldSide, app.headerRow(sticky, side.oldSide))
-					title := side.area
+				for i, title := range app.sides {
+					oldSide := i == 0
 					title.Height = 1
-					drawFileTitle(buf, title, app, sticky, side.oldSide, selected)
+					drawFileTitle(buf, title, app, sticky, oldSide, app.isSelected(oldSide, app.headerRow(sticky, oldSide)))
 				}
 			}
 			drawRibbons(buf, parts.ribbons, app.stream.blocks, emphasis, view, graphics, app.theme)
@@ -488,19 +461,15 @@ func eventLoop(diffs []FileDiff, settings Settings, graphics Graphics, terminalC
 				default:
 				}
 			}
-			select {
-			case age, ok := <-app.ages:
-				if ok {
-					app.definitionAges[age.key] = age.commit
-					break wait
-				}
-			default:
+			if age, ok := tryRecv(app.ages); ok {
+				app.definitionAges[age.key] = age.commit
+				break
 			}
 			if app.spinning() && time.Since(spun) >= 100*time.Millisecond {
 				spun = time.Now()
 				break
 			}
-			if done, ok := highlights.tryRecv(); ok {
+			if done, ok := tryRecv(highlights.results); ok {
 				f := app.files[done.file]
 				if done.isOld {
 					f.oldTokens = done.tokens
@@ -509,66 +478,45 @@ func eventLoop(diffs []FileDiff, settings Settings, graphics Graphics, terminalC
 				}
 				break
 			}
-			select {
-			case diffs, ok := <-settings.Reloads:
-				if ok {
-					reloadFiles(diffs)
-					break wait
-				}
-			default:
+			if diffs, ok := tryRecv(settings.Reloads); ok {
+				reloadFiles(diffs)
+				break
 			}
-			select {
-			case b, ok := <-app.blames:
-				if ok {
-					app.takeBlame(b.name, b.blame)
-					break wait
-				}
-			default:
+			if b, ok := tryRecv(app.blames); ok {
+				app.takeBlame(b.name, b.blame)
+				break
 			}
-			select {
-			case line, ok := <-settings.Checks:
-				if ok {
-					app.checks = new(line)
-					break wait
-				}
-			default:
+			if line, ok := tryRecv(settings.Checks); ok {
+				app.checks = new(line)
+				break
 			}
-			select {
-			case request, ok := <-settings.Commands:
-				if !ok {
-					break
-				}
+			if request, ok := tryRecv(settings.Commands); ok {
 				// The client gave up on it (the editor was open): doing it now would surprise.
 				if time.Now().After(request.Deadline) {
-					continue wait
+					continue
 				}
 				var reply listen.Reply
-				if request.Command.Kind == listen.Reload {
-					if settings.LoadAgain != nil {
-						diffs := settings.LoadAgain()
-						changed := len(diffs) > 0
-						reloadFiles(diffs)
-						app.loadNotes()
-						app.rebuild(app.stream.wrap)
-						if changed {
-							reply = listen.Ok(struct {
-								Files int `json:"files"`
-							}{len(app.files)})
-						} else {
-							reply = listen.Error("no changes now; the view keeps the old ones")
-						}
-					} else {
-						reply = listen.Error("this diff came from a patch or from git's temporary files; it can't be read again")
-					}
-				} else {
+				switch {
+				case request.Command.Kind != listen.Reload:
 					reply = app.command(request.Command)
+				case settings.LoadAgain == nil:
+					reply = listen.Error("this diff came from a patch or from git's temporary files; it can't be read again")
+				default:
+					changed := reloadFiles(settings.LoadAgain())
+					app.loadNotes()
+					app.rebuild(app.stream.wrap)
+					reply = listen.Error("no changes now; the view keeps the old ones")
+					if changed {
+						reply = listen.Ok(struct {
+							Files int `json:"files"`
+						}{len(app.files)})
+					}
 				}
 				select {
 				case request.Reply <- reply:
 				default:
 				}
-				break wait
-			default:
+				break
 			}
 		}
 		page := max(bodyRows, 1)
@@ -596,14 +544,11 @@ func eventLoop(diffs []FileDiff, settings Settings, graphics Graphics, terminalC
 				term.Close()
 				term = fresh
 				lastImage = nil
-				switch {
-				case edited != nil:
+				if edited != nil {
 					app.say(fmt.Sprintf("cannot open the editor: %s", edited))
-				// With --watch, the watcher sees the change; otherwise read the files again.
-				case settings.Reloads == nil:
-					if settings.LoadAgain != nil {
-						reloadFiles(settings.LoadAgain())
-					}
+				} else if settings.Reloads == nil && settings.LoadAgain != nil {
+					// With --watch, the watcher sees the change; otherwise read the files again.
+					reloadFiles(settings.LoadAgain())
 				}
 			}
 			maxPosition = app.stream.scroll.MaxPosition(bodyRows)

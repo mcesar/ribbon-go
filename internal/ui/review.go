@@ -34,9 +34,6 @@ var verdicts = map[rune]github.Verdict{'c': github.Comment, 'a': github.Approve,
 // applyReviewKey handles keys while making a review: c/a/r pick the verdict, then the summary
 // is typed.
 func (a *App) applyReviewKey(key KeyEvent) {
-	if key.Kind == Release {
-		return
-	}
 	review := a.review
 	if review == nil {
 		return
@@ -221,14 +218,10 @@ func (a *App) command(c listen.Command) listen.Reply {
 		shown := false
 		if file, err := a.fileNamed(c.Path, c.OldSide); err == nil {
 			diff := &a.files[file].diff
-			lines := diff.Model.New
-			if c.OldSide {
-				lines = diff.Model.Old
-			}
+			lines := diff.lines(c.OldSide)
 			path = diff.name(c.OldSide)
 			if i := c.Range[1] - 1; i >= 0 && i < len(lines) {
-				s := lines[i]
-				anchor = &s
+				anchor = new(lines[i])
 			}
 			shown = true
 		}

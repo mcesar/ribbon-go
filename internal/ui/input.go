@@ -319,14 +319,13 @@ func readComplete(fd int, buf []byte) (int, error) {
 
 // waitReadable waits for either descriptor, with select (macOS poll does not work on ttys).
 // A nil timeout waits forever. Returns which are readable.
-func waitReadable(a, b int, timeout *time.Duration) (bool, bool, error) {
+func waitReadable(a, b int, timeout time.Duration) (bool, bool, error) {
 	var set unix.FdSet
 	set.Set(a)
 	set.Set(b)
 	var tv *unix.Timeval
-	if timeout != nil {
-		t := unix.NsecToTimeval(timeout.Nanoseconds())
-		tv = &t
+	if timeout >= 0 {
+		tv = new(unix.NsecToTimeval(timeout.Nanoseconds()))
 	}
 	n, err := unix.Select(max(a, b)+1, &set, nil, nil, tv)
 	if err != nil || n <= 0 {
@@ -342,22 +341,17 @@ func (s *eventSource) decode(final bool) {
 }
 
 // poll waits up to timeout (nil: forever) for an event and queues it.
-func (s *eventSource) poll(timeout *time.Duration) (bool, error) {
+func (s *eventSource) poll(timeout time.Duration) (bool, error) {
 	start := time.Now()
-	for {
-		if len(s.events) > 0 {
-			return true, nil
-		}
-		var wait *time.Duration
-		if timeout != nil {
-			left := max(*timeout-time.Since(start), 0)
-			wait = &left
+	for len(s.events) == 0 {
+		wait := forever
+		if timeout >= 0 {
+			wait = max(timeout-time.Since(start), 0)
 		}
 		// An unfinished paste waits for its end marker; other partial sequences expire.
 		partial := len(s.pending) > 0 && !bytes.HasPrefix(s.pending, []byte(pasteStart))
-		if expire := partialWait - time.Since(s.lastRead); partial && (wait == nil || *wait > expire) {
-			w := max(expire, 0)
-			wait = &w
+		if expire := max(partialWait-time.Since(s.lastRead), 0); partial && (wait < 0 || wait > expire) {
+			wait = expire
 		}
 		ttyReady, winchReady, err := waitReadable(s.tty, s.winchR, wait)
 		switch {
@@ -388,11 +382,15 @@ func (s *eventSource) poll(timeout *time.Duration) (bool, error) {
 			}
 			s.events = append(s.events, Event{Kind: EventResize, Width: w, Height: h})
 		}
-		if len(s.events) == 0 && timeout != nil && time.Since(start) >= *timeout {
+		if len(s.events) == 0 && timeout >= 0 && time.Since(start) >= timeout {
 			return false, nil
 		}
 	}
+	return true, nil
 }
+
+// forever is a timeout that never ends.
+const forever time.Duration = -1
 
 // reader serializes the reads of the one event source.
 var reader sync.Mutex
@@ -413,7 +411,7 @@ func pollEvent(timeout time.Duration) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	return s.poll(&timeout)
+	return s.poll(timeout)
 }
 
 // readEvent returns the next event, waiting as long as it takes.
@@ -424,7 +422,7 @@ func readEvent() (Event, error) {
 	if err != nil {
 		return Event{}, err
 	}
-	if _, err := s.poll(nil); err != nil {
+	if _, err := s.poll(forever); err != nil {
 		return Event{}, err
 	}
 	e := s.events[0]

@@ -257,11 +257,7 @@ func (a *App) openHistory() {
 	}
 	var found []commitLines
 	for line := b.A0; line < b.A1; line++ {
-		id, ok := blame.Lines[line]
-		if !ok {
-			continue
-		}
-		commit, ok := blame.Commits[id]
+		commit, ok := blame.Commits[blame.Lines[line]]
 		if !ok {
 			continue
 		}
@@ -270,6 +266,10 @@ func (a *App) openHistory() {
 		} else {
 			found = append(found, commitLines{commit, []int{line + 1}})
 		}
+	}
+	if len(found) == 0 {
+		a.say("no history for these lines")
+		return
 	}
 	slices.SortStableFunc(found, func(a, b commitLines) int { return b.commit.Time.Compare(a.commit.Time) })
 	rows := make([]historyRow, 0, len(found))
@@ -283,18 +283,11 @@ func (a *App) openHistory() {
 		}
 		rows = append(rows, historyRow{f.commit, lines})
 	}
-	if len(rows) == 0 {
-		a.say("no history for these lines")
-	} else {
-		a.historyList = &historyList{rows: rows, selected: 0}
-	}
+	a.historyList = &historyList{rows: rows}
 }
 
 // applyHistoryList is a key in the history list.
 func (a *App) applyHistoryList(key KeyEvent) {
-	if key.Kind == Release {
-		return
-	}
 	list := a.historyList
 	if list == nil {
 		return
@@ -378,12 +371,11 @@ func (a *App) toggleReviewed() {
 		targets = append(targets, [2]int{file, block})
 	}
 	// Reviewing an edit once reviews all its places.
-	for _, t := range slices.Clone(targets) {
+	// The loop reads the first len(targets) only; the sort below drops the doubles.
+	for _, t := range targets {
 		if r := a.files[t[0]].blockRepeat[t[1]]; r != nil {
 			for _, p := range a.repeats[r.group].Places {
-				if q := [2]int{p.File, p.Block}; q != t {
-					targets = append(targets, q)
-				}
+				targets = append(targets, [2]int{p.File, p.Block})
 			}
 		}
 	}
@@ -416,26 +408,14 @@ func (a *App) toggleReviewed() {
 		return
 	}
 	// On to the next change that is not reviewed (and not a repeat already seen).
-	here := 0
-	for i, t := range targets {
-		if c := a.changeIndex(t[0], t[1]); i == 0 || c < here {
-			here = c
-		}
-	}
+	// The targets are sorted, so the first is the earliest change.
+	here := a.changeIndex(targets[0][0], targets[0][1])
 	starts := a.stream.changeStarts(a.scrollOff)
 	next := -1
-	for i := here + 1; i < len(starts); i++ {
-		if !a.isSeenRepeat(i) {
+	for k := 1; k < len(starts); k++ {
+		if i := (here + k) % len(starts); !a.isSeenRepeat(i) {
 			next = i
 			break
-		}
-	}
-	if next < 0 {
-		for i := range here {
-			if !a.isSeenRepeat(i) {
-				next = i
-				break
-			}
 		}
 	}
 	places := "change"
@@ -469,9 +449,6 @@ func (a *App) openRepeatList() {
 
 // applyRepeatList is a key in the repeat list.
 func (a *App) applyRepeatList(key KeyEvent, group, selected int) {
-	if key.Kind == Release {
-		return
-	}
 	last := max(len(a.repeats[group].Places)-1, 0)
 	switch {
 	case isCode(key, config.KeyEsc) || isChar(key, 'r') || isChar(key, 'q'):
@@ -519,24 +496,14 @@ func (a *App) moveHere() (index int, fromOld bool, ok bool) {
 			}
 		}
 	}
-	leftTop, rightTop := a.stream.scroll.Tops(a.position)
-	var panes []bool
-	switch {
-	case a.panes == Both && !a.unified:
+	panes := []bool{a.panes == OldPane}
+	if a.panes == Both && !a.unified {
 		panes = []bool{true, false}
-	case a.panes == OldPane:
-		panes = []bool{true}
-	default:
-		panes = []bool{false}
 	}
 	// The topmost moved line on screen, on either side.
 	bestY := -1
 	for _, oldSide := range panes {
-		top := rightTop
-		if oldSide {
-			top = leftTop
-		}
-		for y, row := range a.shownRows(oldSide, top, max(a.bodyRows, 1)) {
+		for y, row := range a.shownRows(oldSide, a.sideTop(oldSide), max(a.bodyRows, 1)) {
 			if m, isOld, ok := movedAt(oldSide, row); ok {
 				if bestY < 0 || y < bestY {
 					bestY, index, fromOld = y, m, isOld

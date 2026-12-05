@@ -17,41 +17,34 @@ func (k KeyEvent) alt() bool   { return k.Modifiers&config.ModAlt != 0 }
 func (k KeyEvent) shift() bool { return k.Modifiers&config.ModShift != 0 }
 
 // apply applies one input event. Returns how to quit, if the event quits.
+// wheelKeys are the keys the mouse wheel stands for in the definition box.
+var wheelKeys = map[MouseEventKind]config.KeyKind{ScrollDown: config.KeyDown, ScrollUp: config.KeyUp}
+
 func (a *App) apply(event Event, page, maxPosition int) *Outcome {
-	if a.job != nil && event.Kind == EventKey {
-		if key := event.Key; isCode(key, config.KeyEsc) && key.Kind != Release {
-			a.say(fmt.Sprintf("stopped waiting: %s", a.job.label))
-			a.job = nil
-			return nil
-		}
+	// Key releases do nothing.
+	if event.Kind == EventKey && event.Key.Kind == Release {
+		return nil
+	}
+	if a.job != nil && event.Kind == EventKey && isCode(event.Key, config.KeyEsc) {
+		a.say(fmt.Sprintf("stopped waiting: %s", a.job.label))
+		a.job = nil
+		return nil
 	}
 	if a.help != nil && event.Kind == EventKey {
-		if event.Key.Kind != Release {
-			a.applyHelpKey(event.Key, *a.help)
-		}
+		a.applyHelpKey(event.Key, *a.help)
 		return nil
 	}
 	if a.definition != nil {
-		switch {
-		case event.Kind == EventKey && event.Key.Kind != Release:
+		switch event.Kind {
+		case EventKey:
 			a.applyDefinitionKey(event.Key)
 		// The wheel scrolls the box; other mouse events stay out of the diff behind it.
-		case event.Kind == EventMouse:
+		case EventMouse:
 			mouse := event.Mouse
 			if mouse.Kind == MouseDown && mouse.Button == ButtonLeft {
 				a.clickInDefinition(mouse.Column, mouse.Row)
 			}
-			var kind config.KeyKind
-			scroll := true
-			switch mouse.Kind {
-			case ScrollDown:
-				kind = config.KeyDown
-			case ScrollUp:
-				kind = config.KeyUp
-			default:
-				scroll = false
-			}
-			if scroll {
+			if kind, ok := wheelKeys[mouse.Kind]; ok {
 				for range 3 {
 					a.applyDefinitionKey(NewKeyEvent(config.Code(kind), config.ModNone))
 				}
@@ -70,9 +63,7 @@ func (a *App) apply(event Event, page, maxPosition int) *Outcome {
 		return nil
 	}
 	if event.Kind == EventKey {
-		if event.Key.Kind != Release {
-			a.notice = nil
-		}
+		a.notice = nil
 		if a.copyMenu {
 			a.applyCopyMenu(event.Key)
 			return nil
@@ -130,9 +121,6 @@ func (a *App) apply(event Event, page, maxPosition int) *Outcome {
 	}
 	switch event.Kind {
 	case EventKey:
-		if event.Key.Kind == Release {
-			break
-		}
 		if quit := a.applyKey(event.Key, page, maxPosition); quit != nil {
 			return quit
 		}

@@ -34,32 +34,28 @@ func (a *App) reload(diffs []FileDiff) bool {
 		return false
 	}
 	a.updated = time.Now()
-	// Where the view is: a file, a new-side line near the top (its index and text), and its
-	// screen row.
-	type anchorLine struct {
-		index int
-		text  string
-	}
+	// Where the view is: a file, a new-side line near the top (its index and text; -1 for the
+	// file title), and its screen row.
 	type anchorAt struct {
 		name   string
-		line   *anchorLine
+		line   int
+		text   string
 		offset int
 	}
-	_, rightTop := a.stream.scroll.Tops(a.position)
+	rightTop := a.sideTop(false)
 	var anchor *anchorAt
 	for row := rightTop; row < len(a.stream.right); row++ {
 		r := a.stream.right[row]
+		if r.Kind != RowLine && r.Kind != RowHeader {
+			continue
+		}
+		diff := a.files[r.A].diff
+		anchor = &anchorAt{name: diff.NewName, line: -1, offset: row - rightTop}
 		if r.Kind == RowLine {
-			diff := a.files[r.A].diff
-			anchor = &anchorAt{diff.NewName, &anchorLine{r.B, diff.Model.New[r.B]}, row - rightTop}
-			break
+			anchor.line, anchor.text = r.B, diff.Model.New[r.B]
 		}
-		if r.Kind == RowHeader {
-			anchor = &anchorAt{a.files[r.A].diff.NewName, nil, row - rightTop}
-			break
-		}
+		break
 	}
-	wrap := a.stream.wrap
 
 	oldFiles := a.files
 	a.files = nil
@@ -83,7 +79,7 @@ func (a *App) reload(diffs []FileDiff) bool {
 	a.markReviewed()
 	a.spawnBlame()
 	a.markCoverage()
-	a.stream = a.buildStream(wrap)
+	a.stream = a.buildStream(a.stream.wrap)
 	a.generation++
 	a.selection = nil
 	a.dragging = false
@@ -97,13 +93,11 @@ func (a *App) reload(diffs []FileDiff) bool {
 		if file >= 0 {
 			// Lines above may have been added or removed: look for the same text nearest
 			// to the old place. Then the first shown line from there, or the file title.
-			newLines := a.files[file].diff.Model.New
-			line := -1
-			if anchor.line != nil {
-				line = anchor.line.index
+			line := anchor.line
+			if line >= 0 {
 				best := -1
-				for i, l := range newLines {
-					if l == anchor.line.text && (best < 0 || absDiff(i, anchor.line.index) < absDiff(best, anchor.line.index)) {
+				for i, l := range a.files[file].diff.Model.New {
+					if l == anchor.text && (best < 0 || absDiff(i, anchor.line) < absDiff(best, anchor.line)) {
 						best = i
 					}
 				}
@@ -265,11 +259,7 @@ func (a *App) openFold(file, start int) {
 // openFoldOnScreen is `z`: open the first fold on screen.
 func (a *App) openFoldOnScreen() {
 	oldSide := a.panes == OldPane
-	leftTop, rightTop := a.stream.scroll.Tops(a.position)
-	top := rightTop
-	if oldSide {
-		top = leftTop
-	}
+	top := a.sideTop(oldSide)
 	for _, row := range a.shownRows(oldSide, top, a.bodyRows) {
 		if r := a.rows(oldSide)[row]; r.Kind == RowFold {
 			a.openFold(r.A, r.C)
@@ -334,11 +324,7 @@ func (a *App) focus() (int, int, bool) {
 		}
 	}
 	oldSide := a.panes == OldPane
-	leftTop, rightTop := a.stream.scroll.Tops(a.position)
-	top := rightTop
-	if oldSide {
-		top = leftTop
-	}
+	top := a.sideTop(oldSide)
 	shown := a.shownRows(oldSide, top, max(a.bodyRows, 1))
 	pick := -1
 	for _, row := range shown {
@@ -397,11 +383,7 @@ func (a *App) noteRows() []NoteRows {
 			continue
 		}
 		m := a.files[file].diff.Model
-		lines := m.New
-		if note.OldSide {
-			lines = m.Old
-		}
-		line, ok := notes.Place(note, lines)
+		line, ok := notes.Place(note, a.files[file].diff.lines(note.OldSide))
 		if !ok {
 			continue
 		}
@@ -487,11 +469,7 @@ func (a *App) noteOnScreen(note int) bool {
 	if !ok {
 		return false
 	}
-	leftTop, rightTop := a.stream.scroll.Tops(a.position)
-	top := rightTop
-	if oldSide {
-		top = leftTop
-	}
+	top := a.sideTop(oldSide)
 	return row >= top && row < top+a.bodyRows
 }
 
@@ -673,11 +651,7 @@ func (a *App) nextLineRow(oldSide bool, row int, forward bool) (int, bool) {
 
 // followRow scrolls so a row of the selection has `scrollOff` rows around it.
 func (a *App) followRow(oldSide bool, row int) {
-	leftTop, rightTop := a.stream.scroll.Tops(a.position)
-	top := rightTop
-	if oldSide {
-		top = leftTop
-	}
+	top := a.sideTop(oldSide)
 	off := min(a.scrollOff, max(a.bodyRows-1, 0)/2)
 	if row < top+off {
 		a.position = a.stream.scroll.PositionOfRow(max(row-off, 0), oldSide)
@@ -709,11 +683,8 @@ func (a *App) numbersRight(oldSide bool) bool {
 
 // stickyFile is the file whose title is pinned over the first row, if any.
 func (a *App) stickyFile() (int, bool) {
-	leftTop, rightTop := a.stream.scroll.Tops(a.position)
-	if a.panes == NewPane {
-		return a.stream.stickyFile(rightTop, false)
-	}
-	return a.stream.stickyFile(leftTop, true)
+	oldSide := a.panes != NewPane
+	return a.stream.stickyFile(a.sideTop(oldSide), oldSide)
 }
 
 // headerRow is the stream row of a file's title on one side.

@@ -12,6 +12,7 @@ import (
 
 	"ribbon/internal/config"
 	"ribbon/internal/history"
+	"ribbon/internal/model"
 	"ribbon/internal/notes"
 	"ribbon/internal/tour"
 	"ribbon/internal/width"
@@ -316,19 +317,20 @@ func (a *App) stepTour(forward bool) {
 	}
 	t := a.tour
 	count := len(t.Stops)
-	var index int
-	var ok bool
+	// With no stop yet, forward goes to the first stop and back to the last.
+	index := -1
 	switch {
-	case a.tourStop == nil && forward:
-		index, ok = 0, true
-	case a.tourStop == nil:
-		index, ok = count-1, count > 0
-	case forward:
-		index, ok = *a.tourStop+1, *a.tourStop+1 < count
-	default:
-		index, ok = *a.tourStop-1, *a.tourStop > 0
+	case a.tourStop != nil:
+		index = *a.tourStop
+	case !forward:
+		index = count
 	}
-	if !ok {
+	if forward {
+		index++
+	} else {
+		index--
+	}
+	if index < 0 || index >= count {
 		if forward {
 			a.say("the tour is over (T goes back)")
 		} else {
@@ -340,12 +342,7 @@ func (a *App) stepTour(forward bool) {
 	file, err := a.fileNamed(stop.Path, stop.OldSide)
 	last := 0
 	if err == nil {
-		m := a.files[file].diff.Model
-		n := len(m.New)
-		if stop.OldSide {
-			n = len(m.Old)
-		}
-		last = min(stop.Range[1], n)
+		last = min(stop.Range[1], len(a.files[file].diff.lines(stop.OldSide)))
 		if stop.Range[0] > last {
 			err = fmt.Errorf("stop %d is past the end of %s", index+1, stop.Path)
 		}
@@ -394,50 +391,33 @@ func (a *App) addLabels() {
 		if len(group.Places) == 0 {
 			continue
 		}
-		file, block := group.Places[0].File, group.Places[0].Block
-		diff := &a.files[file].diff
-		b := diff.Model.Blocks[block]
-		oldSide, path, line := true, diff.OldName, b.A1
-		if b.B1 > b.B0 {
-			oldSide, path, line = false, diff.NewName, b.B1
-		}
+		diff := &a.files[group.Places[0].File].diff
 		others := len(group.Places) - 1
-		a.notes = append(a.notes, notes.Note{
-			Path:    path,
-			OldSide: oldSide,
-			Range:   [2]int{line, line},
-			Summary: fmt.Sprintf("%s. The %d other %s show dimmer; n skips them, r lists them.", group.What, others, plural(others, "place")),
-			Author:  fmt.Sprintf("same edit in %d places", len(group.Places)),
-		})
+		a.notes = append(a.notes, labelNote(diff, diff.Model.Blocks[group.Places[0].Block],
+			fmt.Sprintf("same edit in %d places", len(group.Places)),
+			fmt.Sprintf("%s. The %d other %s show dimmer; n skips them, r lists them.", group.What, others, plural(others, "place"))))
 	}
 	// Removed code that someone else wrote recently. Removing your own recent code is
 	// normal work; removing another person's recent fix is worth a look.
 	now := time.Now()
-	output, _ := exec.Command("git", "config", "user.name").Output()
-	me := strings.TrimSpace(strings.ToValidUTF8(string(output), "\uFFFD"))
-	var recent []notes.Note
-	type place struct{ file, block int }
-	var recentBlocks []place
-	for file, state := range a.files {
+	window := time.Duration(a.recentDays) * 24 * time.Hour
+	var me string
+	if a.recentDays > 0 {
+		output, _ := exec.Command("git", "config", "user.name").Output()
+		me = strings.TrimSpace(strings.ToValidUTF8(string(output), "\uFFFD"))
+	}
+	for _, state := range a.files {
+		clear(state.blockRecent)
 		blame := state.oldBlame
-		if blame == nil {
+		if blame == nil || a.recentDays == 0 {
 			continue
 		}
 		for block, b := range state.diff.Model.Blocks {
 			var newest *history.Commit
 			for line := b.A0; line < b.A1; line++ {
-				if state.oldMoved[line] != -1 {
-					continue
-				}
-				id, ok := blame.Lines[line]
-				if !ok {
-					continue
-				}
-				c, ok := blame.Commits[id]
-				if !ok {
-					continue
-				}
-				if !c.IsCommitted() || me == c.Author {
+				// A line not in the blame gives the zero commit, which is not committed.
+				c := blame.Commits[blame.Lines[line]]
+				if state.oldMoved[line] != -1 || !c.IsCommitted() || me == c.Author {
 					continue
 				}
 				// Of equal times, the last commit wins.
@@ -445,33 +425,25 @@ func (a *App) addLabels() {
 					newest = &c
 				}
 			}
-			if newest == nil || a.recentDays == 0 || now.Sub(newest.Time) >= time.Duration(a.recentDays)*24*time.Hour {
+			if newest == nil || now.Sub(newest.Time) >= window {
 				continue
 			}
-			commit := newest
-			recentBlocks = append(recentBlocks, place{file, block})
-			// Under the change's new lines when it has some, so both sides stay level.
-			oldSide, path, line := true, state.diff.OldName, b.A1
-			if b.B1 > b.B0 {
-				oldSide, path, line = false, state.diff.NewName, b.B1
-			}
-			recent = append(recent, notes.Note{
-				Path:    path,
-				OldSide: oldSide,
-				Range:   [2]int{line, line},
-				Summary: fmt.Sprintf("Removes code added %s by %s in %s: %s. B shows who wrote these lines.",
-					history.Age(commit.Time, now), commit.Author, commit.ShortID(), commit.Summary),
-				Author: "recent code removed",
-			})
+			state.blockRecent[block] = true
+			a.notes = append(a.notes, labelNote(&state.diff, b, "recent code removed",
+				fmt.Sprintf("Removes code added %s by %s in %s: %s. B shows who wrote these lines.",
+					history.Age(newest.Time, now), newest.Author, newest.ShortID(), newest.Summary)))
 		}
 	}
-	a.notes = append(a.notes, recent...)
-	for _, state := range a.files {
-		clear(state.blockRecent)
+}
+
+// labelNote is a label under a change's new lines when it has some, so both sides stay level,
+// else under its old lines.
+func labelNote(d *FileDiff, b model.Block, author, summary string) notes.Note {
+	oldSide, line := true, b.A1
+	if b.B1 > b.B0 {
+		oldSide, line = false, b.B1
 	}
-	for _, p := range recentBlocks {
-		a.files[p.file].blockRecent[p.block] = true
-	}
+	return notes.Note{Path: d.name(oldSide), OldSide: oldSide, Range: [2]int{line, line}, Summary: summary, Author: author}
 }
 
 // refreshNotes reads the notes again when a notes file changed. Returns true when it did.
@@ -676,13 +648,9 @@ func (a *App) startDraft(question bool) {
 		// The note goes on the last line's file and version (unified columns mix both).
 		if len(lines) > 0 {
 			l := lines[len(lines)-1]
-			file, oldSide, first, last, ok = l.file, l.isOld, l.line, l.line, true
-			for _, m := range lines {
-				if m.isOld == l.isOld && m.file == l.file {
-					first = m.line
-					break
-				}
-			}
+			// Found at the latest on the last line itself.
+			i := slices.IndexFunc(lines, func(m lineRef) bool { return m.isOld == l.isOld && m.file == l.file })
+			file, oldSide, first, last, ok = l.file, l.isOld, lines[i].line, l.line, true
 		}
 	} else if f, line, found := a.focus(); found {
 		file, oldSide, first, last, ok = f, false, line, line, true
@@ -692,30 +660,19 @@ func (a *App) startDraft(question bool) {
 		return
 	}
 	diff := &a.files[file].diff
-	lines := diff.Model.New
-	if oldSide {
-		lines = diff.Model.Old
-	}
+	lines := diff.lines(oldSide)
 	if last >= len(lines) {
 		a.say("no line here for a note")
 		return
 	}
-	anchor := lines[last]
-	path := diff.name(oldSide)
 	// The screen row of the last line, so the editor does not cover it.
 	var lineY *uint16
 	if pane, row, found := a.lineRow(file, oldSide, last); found {
-		leftTop, rightTop := a.stream.scroll.Tops(a.position)
-		top, area := rightTop, a.sides[1]
-		if pane {
-			top, area = leftTop, a.sides[0]
-		}
-		if row >= top && row < top+a.bodyRows {
-			y := area.Y + uint16(row-top)
-			lineY = &y
+		if top := a.sideTop(pane); row >= top && row < top+a.bodyRows {
+			lineY = new(a.sideArea(pane).Y + uint16(row-top))
 		}
 	}
-	a.noteDraft = &Draft{path: path, oldSide: oldSide, rng: [2]int{first + 1, last + 1}, anchor: anchor, lineY: lineY, question: question}
+	a.noteDraft = &Draft{path: diff.name(oldSide), oldSide: oldSide, rng: [2]int{first + 1, last + 1}, anchor: lines[last], lineY: lineY, question: question}
 	writeOut(keysTyping)
 }
 
@@ -723,9 +680,6 @@ func (a *App) startDraft(question bool) {
 // terminals that don't tell Shift-Enter apart) starts a new line; Ctrl-P saves and posts it at
 // once in `ribbon pr`; Esc cancels.
 func (a *App) applyDraftKey(key KeyEvent, columns int) {
-	if key.Kind == Release {
-		return
-	}
 	draft := a.noteDraft
 	if draft == nil {
 		return
@@ -741,8 +695,6 @@ func (a *App) applyDraftKey(key KeyEvent, columns int) {
 	case isEnter && (shift || alt), char('j') && ctrl:
 		text.Insert('\n')
 	case (isEnter || char('p')) && text.IsBlank():
-	case isEnter && !ctrl:
-		a.saveDraft(false)
 	// Ctrl-P (or Ctrl-Enter, where the terminal sends it) posts at once.
 	case (isEnter || char('p')) && ctrl && a.pullRequest != nil:
 		a.saveDraft(true)
@@ -839,9 +791,6 @@ func (a *App) pickNoteID(id string) {
 
 // applyNoteList is a key in the note list.
 func (a *App) applyNoteList(key KeyEvent, selected int) {
-	if key.Kind == Release {
-		return
-	}
 	last := max(a.labelStart-1, 0)
 	code := key.Code
 	switch {
