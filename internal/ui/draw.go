@@ -7,7 +7,6 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/clipperhouse/displaywidth"
 	"ribbon/internal/define"
 	"ribbon/internal/edits"
 	"ribbon/internal/highlight"
@@ -17,6 +16,8 @@ import (
 	"ribbon/internal/search"
 	selection "ribbon/internal/select"
 	"ribbon/internal/status"
+
+	"github.com/clipperhouse/displaywidth"
 )
 
 // strWidth is the width of s in columns. Use it where a local variable hides package width.
@@ -559,9 +560,9 @@ func drawStatus(buf *Buffer, area Rect, app *App, file int) {
 
 // cellPixels is the size of a cell in pixels, from the terminal, or 10x20 when unknown.
 func cellPixels(columns, rows uint16) (uint16, uint16) {
-	size, err := getWindowSize()
-	if err == nil && size.Width > 0 && size.Height > 0 && columns > 0 && rows > 0 {
-		return max(size.Width/columns, 1), max(size.Height/rows, 1)
+	size, err := windowSize()
+	if err == nil && size.Xpixel > 0 && size.Ypixel > 0 && columns > 0 && rows > 0 {
+		return max(size.Xpixel/columns, 1), max(size.Ypixel/rows, 1)
 	}
 	return 10, 20
 }

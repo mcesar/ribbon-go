@@ -7,10 +7,11 @@ import (
 	"strings"
 	"time"
 
-	"ribbon/internal/config"
 	"ribbon/internal/coverage"
 	"ribbon/internal/history"
 	"ribbon/internal/reviewed"
+
+	uv "github.com/charmbracelet/ultraviolet"
 )
 
 // Section "marks": coverage, blame and the history list, reviewed changes, repeated edits,
@@ -287,19 +288,19 @@ func (a *App) openHistory() {
 }
 
 // applyHistoryList is a key in the history list.
-func (a *App) applyHistoryList(key KeyEvent) {
+func (a *App) applyHistoryList(key uv.Key) {
 	list := a.historyList
 	if list == nil {
 		return
 	}
-	switch {
-	case isCode(key, config.KeyEsc) || isChar(key, 'B') || isChar(key, 'q'):
+	switch key.Code {
+	case uv.KeyEscape, 'B', 'q':
 		a.historyList = nil
-	case isChar(key, 'j') || isCode(key, config.KeyDown):
+	case 'j', uv.KeyDown:
 		list.selected = min(list.selected+1, len(list.rows)-1)
-	case isChar(key, 'k') || isCode(key, config.KeyUp):
+	case 'k', uv.KeyUp:
 		list.selected = max(list.selected-1, 0)
-	case isCode(key, config.KeyEnter):
+	case uv.KeyEnter:
 		id := list.rows[list.selected].commit.ID
 		a.historyList = nil
 		a.copyText(id, "commit id")
@@ -448,12 +449,12 @@ func (a *App) openRepeatList() {
 }
 
 // applyRepeatList is a key in the repeat list.
-func (a *App) applyRepeatList(key KeyEvent, group, selected int) {
+func (a *App) applyRepeatList(key uv.Key, group, selected int) {
 	last := max(len(a.repeats[group].Places)-1, 0)
-	switch {
-	case isCode(key, config.KeyEsc) || isChar(key, 'r') || isChar(key, 'q'):
+	switch key.Code {
+	case uv.KeyEscape, 'r', 'q':
 		a.repeatList = nil
-	case isCode(key, config.KeyEnter):
+	case uv.KeyEnter:
 		p := a.repeats[group].Places[selected]
 		index := a.changeIndex(p.File, p.Block)
 		if starts := a.stream.changeStarts(a.scrollOff); index < len(starts) {
@@ -461,9 +462,9 @@ func (a *App) applyRepeatList(key KeyEvent, group, selected int) {
 			a.pickedChange = new(index)
 		}
 		a.repeatList = nil
-	case isChar(key, 'j') || isCode(key, config.KeyDown):
+	case 'j', uv.KeyDown:
 		a.repeatList = &repeatList{group, min(selected+1, last)}
-	case isChar(key, 'k') || isCode(key, config.KeyUp):
+	case 'k', uv.KeyUp:
 		a.repeatList = &repeatList{group, max(selected-1, 0)}
 	default:
 		a.repeatList = &repeatList{group, selected}

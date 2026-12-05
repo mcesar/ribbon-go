@@ -8,12 +8,13 @@ import (
 	"strings"
 	"time"
 
-	"ribbon/internal/config"
 	"ribbon/internal/git"
 	"ribbon/internal/model"
 	"ribbon/internal/notes"
 	"ribbon/internal/ribbons"
 	selection "ribbon/internal/select"
+
+	uv "github.com/charmbracelet/ultraviolet"
 )
 
 // lineRef is the line of a row: whether it is an old line, its file and index, and which
@@ -599,21 +600,14 @@ func (a *App) selectLines(file int, oldSide bool, first, last int) error {
 }
 
 // remap makes a key from the config file's [keys] table act as the key it names.
-func (a *App) remap(event Event) Event {
-	if event.Kind != EventKey {
-		return event
-	}
-	key := event.Key
-	// Shift is part of the character itself ("K"), so it is not compared.
-	modifiers := key.Modifiers &^ config.ModShift
+func (a *App) remap(key uv.Key) uv.Key {
 	for _, k := range a.keys {
-		if k[0].Code == key.Code && k[0].Modifiers == modifiers {
-			key.Code, key.Modifiers = k[1].Code, k[1].Modifiers
-			event.Key = key
-			return event
+		// Shift is part of the character itself ("K"), so it is not compared.
+		if k[0].Code == key.Code && k[0].Mod == key.Mod&^uv.ModShift {
+			return k[1]
 		}
 	}
-	return event
+	return key
 }
 
 // setVisualHead selects whole lines from the anchor to `head`, which may be above it.

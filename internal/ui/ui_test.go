@@ -6,7 +6,6 @@ import (
 	"strings"
 	"testing"
 
-	"ribbon/internal/config"
 	"ribbon/internal/model"
 )
 
@@ -182,66 +181,6 @@ func TestBothSidesReachEachFileHeaderTogether(t *testing.T) {
 	}
 	if f, ok := stream.stickyFile(stream.headers[1]-2, true); !ok || f != 0 {
 		t.Fatal(f, ok)
-	}
-}
-
-// Input cases from crossterm's parse.rs tests: the decoded events keep crossterm's meaning.
-func TestParsesKeysMouseAndPaste(t *testing.T) {
-	key := func(c config.KeyCode, m config.KeyModifiers) Event { return keyEvent(NewKeyEvent(c, m)) }
-	cases := []struct {
-		in   string
-		want Event
-	}{
-		{"\x1b", key(config.Code(config.KeyEsc), 0)},
-		{"\x1bc", key(config.Char('c'), config.ModAlt)},
-		{"\x1bH", key(config.Char('H'), config.ModAlt|config.ModShift)},
-		{"\x1b\x14", key(config.Char('t'), config.ModAlt|config.ModControl)},
-		{"\r", key(config.Code(config.KeyEnter), 0)},
-		{"\x7f", key(config.Code(config.KeyBackspace), 0)},
-		{"\x1b[D", key(config.Code(config.KeyLeft), 0)},
-		{"\x1b[3~", key(config.Code(config.KeyDelete), 0)},
-		{"\x1b[3;2~", key(config.Code(config.KeyDelete), config.ModShift)},
-		{"\x1b[Z", key(config.Code(config.KeyBackTab), config.ModShift)},
-		{"\x1b[97u", key(config.Char('a'), 0)},
-		{"\x1b[97;5u", key(config.Char('a'), config.ModControl)},
-		{"\x1b[13;2u", key(config.Code(config.KeyEnter), config.ModShift)},
-		{"\x1b[32:32;2u", key(config.Char(' '), 0)},
-		{"\x1b[97:65;2u", key(config.Char('A'), 0)},
-		{"Ž", key(config.Char('Ž'), config.ModShift)},
-		{"\x1b[<0;20;10M", Event{Kind: EventMouse, Mouse: MouseEvent{Kind: MouseDown, Button: ButtonLeft, Column: 19, Row: 9}}},
-		{"\x1b[<0;20;10m", Event{Kind: EventMouse, Mouse: MouseEvent{Kind: MouseUp, Button: ButtonLeft, Column: 19, Row: 9}}},
-		{"\x1b[<32;20;10M", Event{Kind: EventMouse, Mouse: MouseEvent{Kind: MouseDrag, Button: ButtonLeft, Column: 19, Row: 9}}},
-		{"\x1b[<69;20;10M", Event{Kind: EventMouse, Mouse: MouseEvent{Kind: ScrollDown, Column: 19, Row: 9, Modifiers: config.ModShift}}},
-		{"\x1b[200~o\x1b[2D\x1b[201~", Event{Kind: EventPaste, Paste: "o\x1b[2D"}},
-	}
-	for _, c := range cases {
-		got, n := decode([]byte(c.in), true, false)
-		if n != len(c.in) || len(got) != 1 || got[0] != c.want {
-			t.Errorf("%q: got %+v (%d bytes); want %+v", c.in, got, n, c.want)
-		}
-	}
-	// A key release keeps its kind.
-	if got, _ := decode([]byte("\x1b[97;1:3u"), true, false); len(got) != 1 || got[0].Key.Kind != Release {
-		t.Errorf("release: %+v", got)
-	}
-	// Incomplete sequences wait for more bytes.
-	for _, in := range []string{"\x1b", "\x1b[", "\x1b[<0;2", "\xc5", "\x1b[200~abc"} {
-		if got, n := decode([]byte(in), false, false); len(got) != 0 || n != 0 {
-			t.Errorf("%q: got %+v (%d bytes)", in, got, n)
-		}
-	}
-}
-
-func TestDecodeSplitsAChunkIntoEvents(t *testing.T) {
-	got, n := decode([]byte("ab\x1b[A\x1b"), true, false)
-	want := []Event{
-		keyEvent(NewKeyEvent(config.Char('a'), 0)),
-		keyEvent(NewKeyEvent(config.Char('b'), 0)),
-		keyEvent(NewKeyEvent(config.Code(config.KeyUp), 0)),
-		keyEvent(NewKeyEvent(config.Code(config.KeyEsc), 0)),
-	}
-	if n != 6 || !slices.Equal(got, want) {
-		t.Fatalf("%d %+v", n, got)
 	}
 }
 

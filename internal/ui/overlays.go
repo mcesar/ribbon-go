@@ -10,7 +10,8 @@ import (
 	"strings"
 	"time"
 
-	"ribbon/internal/config"
+	uv "github.com/charmbracelet/ultraviolet"
+
 	"ribbon/internal/define"
 	"ribbon/internal/highlight"
 	"ribbon/internal/history"
@@ -454,8 +455,8 @@ func (a *App) definitionGoBack() {
 }
 
 // applyDefinitionKey is a key in the definition box.
-func (a *App) applyDefinitionKey(key KeyEvent) {
-	ctrl := key.ctrl()
+func (a *App) applyDefinitionKey(key uv.Key) {
+	ctrl := ctrl(key)
 	view := a.definition
 	if view == nil {
 		return
@@ -474,33 +475,33 @@ func (a *App) applyDefinitionKey(key KeyEvent) {
 		view.color(a.highlighter)
 	}
 	switch {
-	case isCode(key, config.KeyEsc) || isChar(key, 'q') || isChar(key, 'i'):
+	case key.Code == uv.KeyEscape || key.Code == 'q' || key.Code == 'i':
 		a.closeDefinition()
-	case isChar(key, 'c') && ctrl:
+	case key.Code == 'c' && ctrl:
 		a.closeDefinition()
-	case isCode(key, config.KeyBackspace) || isChar(key, 'b'):
+	case key.Code == uv.KeyBackspace || key.Code == 'b':
 		a.definitionGoBack()
-	case isChar(key, 'o') && ctrl:
+	case key.Code == 'o' && ctrl:
 		a.definitionGoBack()
-	case isChar(key, 'n') || isCode(key, config.KeyRight) || isCode(key, config.KeyTab):
-		step(true)
-	case isChar(key, 'N') || isCode(key, config.KeyLeft) || isCode(key, config.KeyBackTab):
+	case key.Code == 'N' || key.Code == uv.KeyLeft || backTab(key):
 		step(false)
-	case isCode(key, config.KeyDown) || isChar(key, 'j'):
+	case key.Code == 'n' || key.Code == uv.KeyRight || plainTab(key):
+		step(true)
+	case key.Code == uv.KeyDown || key.Code == 'j':
 		view.scroll = min(view.scroll+1, last)
-	case isCode(key, config.KeyUp) || isChar(key, 'k'):
+	case key.Code == uv.KeyUp || key.Code == 'k':
 		view.scroll = max(view.scroll-1, 0)
-	case isCode(key, config.KeyPageDown) || isChar(key, ' '):
+	case key.Code == uv.KeyPgDown || key.Code == ' ':
 		view.scroll = min(view.scroll+rows, last)
-	case isCode(key, config.KeyPageUp):
+	case key.Code == uv.KeyPgUp:
 		view.scroll = max(view.scroll-rows, 0)
-	case isChar(key, 'g'):
+	case key.Code == 'g':
 		view.scroll = 0
-	case isChar(key, 'G'):
+	case key.Code == 'G':
 		view.scroll = last
-	case isCode(key, config.KeyEnter):
+	case key.Code == uv.KeyEnter:
 		a.goToDefinition(true)
-	case isChar(key, 'e'):
+	case key.Code == 'e':
 		a.goToDefinition(false)
 	}
 }
@@ -535,36 +536,36 @@ func (a *App) goToDefinition(inDiff bool) {
 }
 
 // applyHelpKey is a key in the key list.
-func (a *App) applyHelpKey(key KeyEvent, first int) {
-	ctrl := key.ctrl()
+func (a *App) applyHelpKey(key uv.Key, first int) {
+	ctrl := ctrl(key)
 	page := max(max(a.helpHeight-1, 0), 1)
 	// The last first row: the one that shows the end of the list at the bottom.
 	last := max(len(status.HelpRows(a.helpFilter))-a.helpHeight, 0)
 	switch {
-	case isCode(key, config.KeyEsc) && a.helpFilter != "":
+	case key.Code == uv.KeyEscape && a.helpFilter != "":
 		a.helpFilter = ""
 		a.help = new(0)
-	case isCode(key, config.KeyEsc) || isCode(key, config.KeyEnter) || key.Code == (config.KeyCode{Kind: config.KeyF, Char: 1}):
+	case key.Code == uv.KeyEscape || key.Code == uv.KeyEnter || key.Code == uv.KeyF1:
 		a.help = nil
-	case isChar(key, 'c') && ctrl:
+	case key.Code == 'c' && ctrl:
 		a.help = nil
-	case isCode(key, config.KeyDown):
+	case key.Code == uv.KeyDown:
 		a.help = new(min(first+1, last))
-	case (isChar(key, 'n') || isChar(key, 'j')) && ctrl:
+	case (key.Code == 'n' || key.Code == 'j') && ctrl:
 		a.help = new(min(first+1, last))
-	case isCode(key, config.KeyUp):
+	case key.Code == uv.KeyUp:
 		a.help = new(max(first-1, 0))
-	case (isChar(key, 'p') || isChar(key, 'k')) && ctrl:
+	case (key.Code == 'p' || key.Code == 'k') && ctrl:
 		a.help = new(max(first-1, 0))
-	case isCode(key, config.KeyPageDown):
+	case key.Code == uv.KeyPgDown:
 		a.help = new(min(first+page, last))
-	case isCode(key, config.KeyPageUp):
+	case key.Code == uv.KeyPgUp:
 		a.help = new(max(first-page, 0))
-	case isCode(key, config.KeyBackspace):
+	case key.Code == uv.KeyBackspace:
 		a.helpFilter = dropLastRune(a.helpFilter)
 		a.help = new(0)
-	case key.Code.Kind == config.KeyChar && !ctrl:
-		a.helpFilter += string(key.Code.Char)
+	case key.Text != "":
+		a.helpFilter += key.Text
 		a.help = new(0)
 	default:
 		a.help = new(first)
@@ -572,40 +573,40 @@ func (a *App) applyHelpKey(key KeyEvent, first int) {
 }
 
 // applyPicker is a key in the file list.
-func (a *App) applyPicker(key KeyEvent, selected int) {
-	ctrl := key.ctrl()
+func (a *App) applyPicker(key uv.Key, selected int) {
+	ctrl := ctrl(key)
 	count := len(a.pickerFiles())
 	last := max(count-1, 0)
 	switch {
-	case isCode(key, config.KeyEsc) && a.pickerFilter != "":
+	case key.Code == uv.KeyEscape && a.pickerFilter != "":
 		a.pickerFilter = ""
 		a.picker = new(0)
-	case isCode(key, config.KeyEsc) || isCode(key, config.KeyTab):
+	case key.Code == uv.KeyEscape || plainTab(key):
 		a.picker = nil
-	case isChar(key, 'c') && ctrl:
+	case key.Code == 'c' && ctrl:
 		a.picker = nil
-	case isCode(key, config.KeyEnter):
+	case key.Code == uv.KeyEnter:
 		if shown := a.pickerFiles(); selected < len(shown) {
 			a.position = a.stream.headerPosition(shown[selected])
 		}
 		a.picker = nil
-	case isCode(key, config.KeyDown):
+	case key.Code == uv.KeyDown:
 		a.picker = new(min(selected+1, last))
-	case (isChar(key, 'n') || isChar(key, 'j')) && ctrl:
+	case (key.Code == 'n' || key.Code == 'j') && ctrl:
 		a.picker = new(min(selected+1, last))
-	case isCode(key, config.KeyUp):
+	case key.Code == uv.KeyUp:
 		a.picker = new(max(selected-1, 0))
-	case (isChar(key, 'p') || isChar(key, 'k')) && ctrl:
+	case (key.Code == 'p' || key.Code == 'k') && ctrl:
 		a.picker = new(max(selected-1, 0))
-	case isCode(key, config.KeyHome):
+	case key.Code == uv.KeyHome:
 		a.picker = new(0)
-	case isCode(key, config.KeyEnd):
+	case key.Code == uv.KeyEnd:
 		a.picker = new(last)
-	case isCode(key, config.KeyBackspace):
+	case key.Code == uv.KeyBackspace:
 		a.pickerFilter = dropLastRune(a.pickerFilter)
 		a.picker = new(0)
-	case key.Code.Kind == config.KeyChar && !ctrl:
-		a.pickerFilter += string(key.Code.Char)
+	case key.Text != "":
+		a.pickerFilter += key.Text
 		a.picker = new(0)
 	default:
 		a.picker = new(selected)

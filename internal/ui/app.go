@@ -9,7 +9,6 @@ import (
 	"strings"
 	"time"
 
-	"ribbon/internal/config"
 	"ribbon/internal/define"
 	"ribbon/internal/github"
 	"ribbon/internal/highlight"
@@ -26,6 +25,8 @@ import (
 	"ribbon/internal/termcolors"
 	"ribbon/internal/textarea"
 	"ribbon/internal/tour"
+
+	uv "github.com/charmbracelet/ultraviolet"
 )
 
 const ribbonColumns uint16 = 6
@@ -152,7 +153,7 @@ type Settings struct {
 	Wrap   bool
 	Layout LayoutMode
 	// Keys from the config file: a key, and the key it acts as.
-	Keys [][2]config.Key
+	Keys [][2]uv.Key
 	// NotesFile is where notes for Claude are kept: `.ribbon/notes.json`.
 	NotesFile string
 	// AgentContext holds notes from an agent to show, read-only (`--agent-context`).
@@ -1131,7 +1132,7 @@ type App struct {
 	pickedChange *int
 	// scrollOff is the rows kept above jump targets and around the selection cursor.
 	scrollOff  int
-	keys       [][2]config.Key
+	keys       [][2]uv.Key
 	layoutMode LayoutMode
 	// unified: the unified layout is on screen (from layoutMode and the terminal width).
 	unified bool

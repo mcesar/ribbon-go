@@ -51,6 +51,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
 import pyte  # noqa: E402
+from wcwidth import wcwidth  # noqa: E402
 import fixtures  # noqa: E402
 import scenarios as scenario_data  # noqa: E402
 
@@ -128,6 +129,20 @@ class DimScreen(pyte.Screen):
             if not modes:
                 return
         super().reset_mode(*modes, **kwargs)
+
+    # xterm (TERM=xterm-256color has bce) fills the cells that ICH and DCH open with the current
+    # background, as erasing does; pyte leaves them blank.
+    def insert_characters(self, count=None):
+        super().insert_characters(count)
+        line = self.buffer[self.cursor.y]
+        for x in range(self.cursor.x, min(self.cursor.x + (count or 1), self.columns)):
+            line[x] = self.cursor.attrs
+
+    def delete_characters(self, count=None):
+        super().delete_characters(count)
+        line = self.buffer[self.cursor.y]
+        for x in range(max(self.columns - (count or 1), self.cursor.x), self.columns):
+            line[x] = self.cursor.attrs
 
     def select_graphic_rendition(self, *attrs, **kwargs):
         kwargs.pop("private", None)
@@ -312,13 +327,18 @@ class Emulator:
             row = []
             for x in range(screen.columns):
                 cell = tuple(line[x])
+                # A terminal clears both halves of a wide character when one is overwritten; pyte
+                # keeps the empty second half, so show it as the blank it is.
+                if cell[0] == "" and (x == 0 or wcwidth(line[x - 1].data) != 2):
+                    cell = (" ",) + cell[1:]
                 # Erased cells carry pyte's False in the extra field, drawn ones a string.
                 row.append(cell[:8] + (cell[8] or "",))
             cells.append(row)
         return {
             "cells": cells,
             "cursor": (screen.cursor.x, screen.cursor.y, bool(screen.cursor.hidden)),
-            "modes": dict(self.modes),
+            # Go's renderer turns autowrap (7) off to draw the last column, then on again.
+            "modes": {k: v for k, v in self.modes.items() if (k, v) != ("7", True)},
             "kbd": list(self.kbd),
         }
 

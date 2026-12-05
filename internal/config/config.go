@@ -28,80 +28,8 @@ import (
 	"unicode/utf8"
 
 	"github.com/BurntSushi/toml"
+	uv "github.com/charmbracelet/ultraviolet"
 )
-
-// KeyKind is the kind of a key.
-type KeyKind int
-
-const (
-	KeyBackspace KeyKind = iota
-	KeyEnter
-	KeyLeft
-	KeyRight
-	KeyUp
-	KeyDown
-	KeyHome
-	KeyEnd
-	KeyPageUp
-	KeyPageDown
-	KeyTab
-	KeyBackTab
-	KeyDelete
-	KeyInsert
-	// KeyF is a function key; its number is in KeyCode.Char.
-	KeyF
-	// KeyChar is a character key; the character is in KeyCode.Char.
-	KeyChar
-	KeyNull
-	KeyEsc
-	KeyCapsLock
-	KeyScrollLock
-	KeyNumLock
-	KeyPrintScreen
-	KeyPause
-	KeyMenu
-	KeyKeypadBegin
-	// KeyMedia is a media key; its index is in KeyCode.Char.
-	KeyMedia
-	// KeyModifier is a modifier key pressed alone; its index is in KeyCode.Char.
-	KeyModifier
-)
-
-// KeyCode is a key without its modifiers. Values compare with ==.
-type KeyCode struct {
-	Kind KeyKind
-	// Char is the character of KeyChar, or the number of KeyF; 0 for the others.
-	Char rune
-}
-
-// Char returns the code of a character key.
-func Char(c rune) KeyCode {
-	return KeyCode{Kind: KeyChar, Char: c}
-}
-
-// Code returns the code of a key with no character, such as KeyEnter.
-func Code(kind KeyKind) KeyCode {
-	return KeyCode{Kind: kind}
-}
-
-// KeyModifiers is a bit set of modifier keys.
-type KeyModifiers uint8
-
-const (
-	ModNone    KeyModifiers = 0
-	ModShift   KeyModifiers = 0b0000_0001
-	ModControl KeyModifiers = 0b0000_0010
-	ModAlt     KeyModifiers = 0b0000_0100
-	ModSuper   KeyModifiers = 0b0000_1000
-	ModHyper   KeyModifiers = 0b0001_0000
-	ModMeta    KeyModifiers = 0b0010_0000
-)
-
-// Key is a key and its modifiers.
-type Key struct {
-	Code      KeyCode
-	Modifiers KeyModifiers
-}
 
 // Path is the config file's path, and false when neither XDG_CONFIG_HOME nor HOME is set.
 func Path() (string, bool) {
@@ -172,12 +100,12 @@ func (f File) Switch(name string) (on bool, text *string, err error) {
 }
 
 // Keys reads the [keys] table: a key, and the key it acts as.
-func (f File) Keys(name string) ([][2]Key, error) {
+func (f File) Keys(name string) ([][2]uv.Key, error) {
 	table, ok := decode[map[string]string](f, name)
 	if !ok || f.meta.Type(name) != "Hash" {
 		return nil, errors.New(`keys must be a table of key names, like [keys] "ctrl-d" = "pagedown"`)
 	}
-	var keys [][2]Key
+	var keys [][2]uv.Key
 	for _, from := range slices.Sorted(maps.Keys(table)) {
 		fromKey, err := ParseKey(from)
 		if err != nil {
@@ -187,7 +115,7 @@ func (f File) Keys(name string) ([][2]Key, error) {
 		if err != nil {
 			return nil, err
 		}
-		keys = append(keys, [2]Key{fromKey, toKey})
+		keys = append(keys, [2]uv.Key{fromKey, toKey})
 	}
 	return keys, nil
 }
@@ -212,34 +140,24 @@ func Load() (File, error) {
 	return f, nil
 }
 
-var keyNames = map[string]KeyCode{
-	"space":     Char(' '),
-	"enter":     Code(KeyEnter),
-	"tab":       Code(KeyTab),
-	"esc":       Code(KeyEsc),
-	"backspace": Code(KeyBackspace),
-	"up":        Code(KeyUp),
-	"down":      Code(KeyDown),
-	"left":      Code(KeyLeft),
-	"right":     Code(KeyRight),
-	"pageup":    Code(KeyPageUp),
-	"pagedown":  Code(KeyPageDown),
-	"home":      Code(KeyHome),
-	"end":       Code(KeyEnd),
+var keyNames = map[string]rune{
+	"space": uv.KeySpace, "enter": uv.KeyEnter, "tab": uv.KeyTab, "esc": uv.KeyEscape,
+	"backspace": uv.KeyBackspace, "up": uv.KeyUp, "down": uv.KeyDown, "left": uv.KeyLeft,
+	"right": uv.KeyRight, "pageup": uv.KeyPgUp, "pagedown": uv.KeyPgDown, "home": uv.KeyHome, "end": uv.KeyEnd,
 }
 
 // ParseKey reads a key name: one character (`x`, `{`), a name (`space`, `enter`, `tab`,
 // `esc`, `backspace`, `up`, `down`, `left`, `right`, `pageup`, `pagedown`, `home`, `end`),
 // with `ctrl-` or `alt-` in front if needed.
-func ParseKey(spec string) (Key, error) {
-	modifiers := ModNone
+func ParseKey(spec string) (uv.Key, error) {
+	var key uv.Key
 	rest := spec
 	for {
 		if r, ok := strings.CutPrefix(rest, "ctrl-"); ok && r != "" {
-			modifiers |= ModControl
+			key.Mod |= uv.ModCtrl
 			rest = r
 		} else if r, ok := strings.CutPrefix(rest, "alt-"); ok && r != "" {
-			modifiers |= ModAlt
+			key.Mod |= uv.ModAlt
 			rest = r
 		} else {
 			break
@@ -249,11 +167,16 @@ func ParseKey(spec string) (Key, error) {
 	if !ok {
 		c, size := utf8.DecodeRuneInString(rest)
 		if rest == "" || size != len(rest) {
-			return Key{}, fmt.Errorf("unknown key %s", strconv.Quote(spec))
+			return uv.Key{}, fmt.Errorf("unknown key %s", strconv.Quote(spec))
 		}
-		code = Char(c)
+		code = c
 	}
-	return Key{Code: code, Modifiers: modifiers}, nil
+	key.Code = code
+	// A character typed without Ctrl or Alt is text, as the terminal gives it.
+	if key.Mod == 0 && (!ok || code == uv.KeySpace) {
+		key.Text = string(code)
+	}
+	return key, nil
 }
 
 // Excluded is true when a path matches an `exclude` pattern: `*` matches any text (`/`

@@ -4,131 +4,119 @@ import (
 	"fmt"
 	"slices"
 
-	"ribbon/internal/config"
+	uv "github.com/charmbracelet/ultraviolet"
+
 	"ribbon/internal/search"
 )
 
-func isChar(key KeyEvent, c rune) bool { return key.Code == config.Char(c) }
-
-func isCode(key KeyEvent, kind config.KeyKind) bool { return key.Code == config.Code(kind) }
-
-func (k KeyEvent) ctrl() bool  { return k.Modifiers&config.ModControl != 0 }
-func (k KeyEvent) alt() bool   { return k.Modifiers&config.ModAlt != 0 }
-func (k KeyEvent) shift() bool { return k.Modifiers&config.ModShift != 0 }
+// wheelKeys are the keys the mouse wheel stands for in the definition box.
+var wheelKeys = map[uv.MouseButton]rune{uv.MouseWheelDown: uv.KeyDown, uv.MouseWheelUp: uv.KeyUp}
 
 // apply applies one input event. Returns how to quit, if the event quits.
-// wheelKeys are the keys the mouse wheel stands for in the definition box.
-var wheelKeys = map[MouseEventKind]config.KeyKind{ScrollDown: config.KeyDown, ScrollUp: config.KeyUp}
-
-func (a *App) apply(event Event, page, maxPosition int) *Outcome {
-	// Key releases do nothing.
-	if event.Kind == EventKey && event.Key.Kind == Release {
-		return nil
-	}
-	if a.job != nil && event.Kind == EventKey && isCode(event.Key, config.KeyEsc) {
+func (a *App) apply(event uv.Event, page, maxPosition int) *Outcome {
+	key, isKey := keyOf(event)
+	if a.job != nil && isKey && key.Code == uv.KeyEscape {
 		a.say(fmt.Sprintf("stopped waiting: %s", a.job.label))
 		a.job = nil
 		return nil
 	}
-	if a.help != nil && event.Kind == EventKey {
-		a.applyHelpKey(event.Key, *a.help)
+	if a.help != nil && isKey {
+		a.applyHelpKey(key, *a.help)
 		return nil
 	}
 	if a.definition != nil {
-		switch event.Kind {
-		case EventKey:
-			a.applyDefinitionKey(event.Key)
+		switch e := event.(type) {
+		case uv.KeyPressEvent:
+			a.applyDefinitionKey(key)
 		// The wheel scrolls the box; other mouse events stay out of the diff behind it.
-		case EventMouse:
-			mouse := event.Mouse
-			if mouse.Kind == MouseDown && mouse.Button == ButtonLeft {
-				a.clickInDefinition(mouse.Column, mouse.Row)
+		case uv.MouseClickEvent:
+			if e.Button == uv.MouseLeft {
+				a.clickInDefinition(uint16(e.X), uint16(e.Y))
 			}
-			if kind, ok := wheelKeys[mouse.Kind]; ok {
+		case uv.MouseWheelEvent:
+			if code, ok := wheelKeys[e.Button]; ok {
 				for range 3 {
-					a.applyDefinitionKey(NewKeyEvent(config.Code(kind), config.ModNone))
+					a.applyDefinitionKey(press(code))
 				}
 			}
 		}
 		return nil
 	}
 	if a.picker != nil {
-		if event.Kind == EventKey {
-			a.applyPicker(event.Key, *a.picker)
+		if isKey {
+			a.applyPicker(key, *a.picker)
 		}
 		return nil
 	}
-	if a.review != nil && event.Kind == EventKey {
-		a.applyReviewKey(event.Key)
+	if a.review != nil && isKey {
+		a.applyReviewKey(key)
 		return nil
 	}
-	if event.Kind == EventKey {
+	if isKey {
 		a.notice = nil
 		if a.copyMenu {
-			a.applyCopyMenu(event.Key)
+			a.applyCopyMenu(key)
 			return nil
 		}
 	}
-	if a.historyList != nil && event.Kind == EventKey {
-		a.applyHistoryList(event.Key)
+	if a.historyList != nil && isKey {
+		a.applyHistoryList(key)
 		return nil
 	}
-	if a.repeatList != nil && event.Kind == EventKey {
-		a.applyRepeatList(event.Key, a.repeatList.group, a.repeatList.selected)
+	if a.repeatList != nil && isKey {
+		a.applyRepeatList(key, a.repeatList.group, a.repeatList.selected)
 		return nil
 	}
-	if a.noteList != nil && event.Kind == EventKey {
-		a.applyNoteList(event.Key, *a.noteList)
+	if a.noteList != nil && isKey {
+		a.applyNoteList(key, *a.noteList)
 		return nil
 	}
 	if a.noteDraft != nil {
-		switch event.Kind {
-		case EventKey:
-			a.applyDraftKey(event.Key, a.editorColumns)
-		case EventPaste:
-			a.noteDraft.text.InsertString(event.Paste)
+		switch e := event.(type) {
+		case uv.KeyPressEvent:
+			a.applyDraftKey(key, a.editorColumns)
+		case uv.PasteEvent:
+			a.noteDraft.text.InsertString(e.Content)
 		}
 		return nil
 	}
 	if a.search != nil && a.search.Editing {
-		if event.Kind == EventKey {
-			a.applySearchKey(event.Key)
+		if isKey {
+			a.applySearchKey(key)
 		}
 		return nil
 	}
 	if a.gotoText != nil {
-		if event.Kind == EventKey {
-			a.applyGotoKey(event.Key)
+		if isKey {
+			a.applyGotoKey(key)
 		}
 		return nil
 	}
-	event = a.remap(event)
-	if event.Kind == EventMouse {
-		if a.selectWithMouse(event.Mouse) {
-			// Lines picked on the line numbers act like `v`: j/k, o, and J/K go on from them.
-			a.visual = a.gutter && a.selection != nil
-			return nil
-		}
+	if isKey {
+		key = a.remap(key)
 	}
-	if a.visual && event.Kind == EventKey {
-		if a.applyVisualKey(event.Key) {
-			return nil
-		}
+	if a.selectWithMouse(event) {
+		// Lines picked on the line numbers act like `v`: j/k, o, and J/K go on from them.
+		a.visual = a.gutter && a.selection != nil
+		return nil
 	}
-	if columns, ok := a.horizontal(event); ok {
+	if a.visual && isKey && a.applyVisualKey(key) {
+		return nil
+	}
+	if columns, ok := a.horizontal(event, key); ok {
 		a.hscroll = min(columns, max(a.maxWidth-a.codeWidth/2, 0))
 		return nil
 	}
-	switch event.Kind {
-	case EventKey:
-		if quit := a.applyKey(event.Key, page, maxPosition); quit != nil {
+	switch e := event.(type) {
+	case uv.KeyPressEvent:
+		if quit := a.applyKey(key, page, maxPosition); quit != nil {
 			return quit
 		}
-	case EventMouse:
-		switch event.Mouse.Kind {
-		case ScrollDown:
+	case uv.MouseWheelEvent:
+		switch e.Button {
+		case uv.MouseWheelDown:
 			a.scroll(3)
-		case ScrollUp:
+		case uv.MouseWheelUp:
 			a.scroll(-3)
 		}
 	}
@@ -195,34 +183,31 @@ var keys = map[rune]func(*App){
 }
 
 // applyKey applies a key in the diff view. Returns how to quit, if the key quits.
-func (a *App) applyKey(key KeyEvent, page, maxPosition int) *Outcome {
-	char := rune(-1)
-	if key.Code.Kind == config.KeyChar {
-		char = key.Code.Char
-	}
-	ctrl := key.ctrl()
+func (a *App) applyKey(key uv.Key, page, maxPosition int) *Outcome {
+	char := key.Code
+	ctrl := ctrl(key)
 	switch {
-	case isCode(key, config.KeyEsc):
+	case key.Code == uv.KeyEscape:
 		return a.escape()
 	case char == 'q':
 		return new(Quit)
 	case char == 'Q', ctrl && char == 'c':
 		return new(QuitAll)
-	case char == 'j', isCode(key, config.KeyDown), isCode(key, config.KeyEnter):
+	case char == 'j', key.Code == uv.KeyDown, key.Code == uv.KeyEnter:
 		a.scroll(1)
-	case char == 'k', isCode(key, config.KeyUp):
+	case char == 'k', key.Code == uv.KeyUp:
 		a.scroll(-1)
-	case ctrl && char == 'f', char == ' ' && !key.shift(), isCode(key, config.KeyPageDown):
+	case ctrl && char == 'f', char == ' ' && !shift(key), key.Code == uv.KeyPgDown:
 		a.scroll(page)
-	case ctrl && char == 'b', char == ' ' && key.shift(), isCode(key, config.KeyPageUp):
+	case ctrl && char == 'b', char == ' ' && shift(key), key.Code == uv.KeyPgUp:
 		a.scroll(-page)
 	case char == 'd':
 		a.scroll(page / 2)
 	case char == 'u':
 		a.scroll(-(page / 2))
-	case char == 'g', isCode(key, config.KeyHome):
+	case char == 'g', key.Code == uv.KeyHome:
 		a.position = 0
-	case char == 'G', isCode(key, config.KeyEnd):
+	case char == 'G', key.Code == uv.KeyEnd:
 		a.position = maxPosition
 	case char == 'y' && a.selection != nil:
 		a.copySelection()
@@ -238,9 +223,9 @@ func (a *App) applyKey(key KeyEvent, page, maxPosition int) *Outcome {
 		a.stepChange(false)
 	case (char == '<' || char == '>') && a.unified:
 		a.say("the unified layout shows both versions; s splits it")
-	case key.Code == config.KeyCode{Kind: config.KeyF, Char: 1}:
+	case char == uv.KeyF1:
 		a.openHelp()
-	case isCode(key, config.KeyTab):
+	case plainTab(key):
 		a.openPicker()
 	default:
 		if action, ok := keys[char]; ok {

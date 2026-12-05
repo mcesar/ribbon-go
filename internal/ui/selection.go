@@ -11,7 +11,8 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"ribbon/internal/config"
+	uv "github.com/charmbracelet/ultraviolet"
+
 	"ribbon/internal/define"
 	"ribbon/internal/model"
 	"ribbon/internal/search"
@@ -151,7 +152,7 @@ func (a *App) changeText() (text string, what string, ok bool) {
 }
 
 // applyCopyMenu is the key after `y` without a selection.
-func (a *App) applyCopyMenu(key KeyEvent) {
+func (a *App) applyCopyMenu(key uv.Key) {
 	a.copyMenu = false
 	focusFile, focusLine, hasFocus := a.focus()
 	file := a.currentFile()
@@ -165,10 +166,10 @@ func (a *App) applyCopyMenu(key KeyEvent) {
 	name := state.diff.NewName
 	var text, what string
 	copied := false
-	switch {
-	case isChar(key, 'p'):
+	switch key.Code {
+	case 'p':
 		text, what, copied = name, "path", true
-	case isChar(key, 'a'):
+	case 'a':
 		text, what, copied = name, "absolute path", true
 		if state.diff.Path != "" {
 			if absolute, err := filepath.Abs(state.diff.Path); err == nil {
@@ -177,14 +178,14 @@ func (a *App) applyCopyMenu(key KeyEvent) {
 				text = state.diff.Path
 			}
 		}
-	case isChar(key, 'f'):
+	case 'f':
 		text, what, copied = name, "file name", true
 		text = filepath.Base(name)
-	case isChar(key, 'l'):
+	case 'l':
 		if hasFocus {
 			text, what, copied = fmt.Sprintf("%s:%d", name, focusLine+1), "path:line", true
 		}
-	case isChar(key, 'c'):
+	case 'c':
 		text, what, copied = a.changeText()
 	}
 	if copied {
@@ -211,28 +212,28 @@ func (a *App) requestEdit() {
 }
 
 // applyGotoKey is typing after `:`.
-func (a *App) applyGotoKey(key KeyEvent) {
+func (a *App) applyGotoKey(key uv.Key) {
 	text := a.gotoText
 	if text == nil {
 		return
 	}
-	ctrl := key.ctrl()
+	ctrl := ctrl(key)
 	switch {
-	case isCode(key, config.KeyEsc):
+	case key.Code == uv.KeyEscape:
 		a.gotoText = nil
-	case isChar(key, 'c') && ctrl:
+	case key.Code == 'c' && ctrl:
 		a.gotoText = nil
-	case isCode(key, config.KeyBackspace) && *text == "":
+	case key.Code == uv.KeyBackspace && *text == "":
 		a.gotoText = nil
-	case isCode(key, config.KeyBackspace):
+	case key.Code == uv.KeyBackspace:
 		*text = dropLastRune(*text)
-	case isCode(key, config.KeyEnter):
+	case key.Code == uv.KeyEnter:
 		a.gotoText = nil
 		if err := a.goToLines(*text); err != nil {
 			a.say(err.Error())
 		}
-	case key.Code.Kind == config.KeyChar && !ctrl:
-		*text += string(key.Code.Char)
+	case key.Text != "":
+		*text += key.Text
 	}
 }
 
@@ -329,27 +330,27 @@ func (a *App) startVisual() {
 // applyVisualKey is a key of a keyboard selection: j/k (and arrows) move its end by one line,
 // o swaps its two ends, J/K move the whole selection by one line. The view follows the end.
 // Returns false for keys that are not about the selection.
-func (a *App) applyVisualKey(key KeyEvent) bool {
+func (a *App) applyVisualKey(key uv.Key) bool {
 	oldSide, anchor := a.visualAnchor.oldSide, a.visualAnchor.row
 	head := anchor
 	if a.selection != nil {
 		head = a.selection.Head[0]
 	}
-	switch {
-	case isChar(key, 'j') || isCode(key, config.KeyDown) || isChar(key, 'k') || isCode(key, config.KeyUp):
-		forward := isChar(key, 'j') || isCode(key, config.KeyDown)
+	switch key.Code {
+	case 'j', uv.KeyDown, 'k', uv.KeyUp:
+		forward := key.Code == 'j' || key.Code == uv.KeyDown
 		next, ok := a.nextLineRow(oldSide, head, forward)
 		if !ok {
 			return true
 		}
 		a.setVisualHead(next)
 		a.followRow(oldSide, next)
-	case isChar(key, 'o'):
+	case 'o':
 		a.visualAnchor = sideRow{oldSide, head}
 		a.setVisualHead(anchor)
 		a.followRow(oldSide, anchor)
-	case isChar(key, 'J') || isChar(key, 'K'):
-		forward := isChar(key, 'J')
+	case 'J', 'K':
+		forward := key.Code == 'J'
 		newAnchor, okA := a.nextLineRow(oldSide, anchor, forward)
 		newHead, okH := a.nextLineRow(oldSide, head, forward)
 		if !okA || !okH {
@@ -489,22 +490,22 @@ func (a *App) stepMatch(forward bool) {
 
 // applySearchKey is typing the query: the view follows the first match after where the
 // search started.
-func (a *App) applySearchKey(key KeyEvent) {
+func (a *App) applySearchKey(key uv.Key) {
 	found := a.search
 	if found == nil {
 		return
 	}
-	ctrl := key.ctrl()
+	ctrl := ctrl(key)
 	origin := found.Origin
 	var cancel bool
 	switch {
-	case isCode(key, config.KeyEsc):
+	case key.Code == uv.KeyEscape:
 		cancel = true
-	case isChar(key, 'c') && ctrl:
+	case key.Code == 'c' && ctrl:
 		cancel = true
-	case isCode(key, config.KeyBackspace) && found.Query == "":
+	case key.Code == uv.KeyBackspace && found.Query == "":
 		cancel = true
-	case isCode(key, config.KeyEnter):
+	case key.Code == uv.KeyEnter:
 		found.Editing = false
 		if found.Query == "" {
 			a.search = nil
@@ -517,10 +518,10 @@ func (a *App) applySearchKey(key KeyEvent) {
 			a.search = nil
 		}
 		return
-	case isCode(key, config.KeyBackspace):
+	case key.Code == uv.KeyBackspace:
 		found.Query = dropLastRune(found.Query)
-	case key.Code.Kind == config.KeyChar && !ctrl && !key.alt():
-		found.Query += string(key.Code.Char)
+	case key.Text != "" && !alt(key):
+		found.Query += key.Text
 	default:
 		return
 	}
@@ -575,25 +576,33 @@ func (a *App) onLineNumber(oldSide bool, x uint16) bool {
 
 // selectWithMouse starts, extends, or finishes a selection with the left button. It returns
 // true when the event was used.
-func (a *App) selectWithMouse(mouse MouseEvent) bool {
-	x, y := int(mouse.Column), int(mouse.Row)
+func (a *App) selectWithMouse(event uv.Event) bool {
+	var mouse uv.Mouse
+	if m, ok := event.(uv.MouseEvent); ok {
+		mouse = m.Mouse()
+	}
+	x, y := mouse.X, mouse.Y
+	cx, cy := uint16(x), uint16(y)
 	inside := func(r Rect) bool {
 		return x >= int(r.X) && x < int(r.X)+int(r.Width) && y >= int(r.Y) && y < int(r.Y)+int(r.Height)
 	}
-	left := mouse.Button == ButtonLeft
-	switch {
-	case mouse.Kind == MouseDown && left:
+	left := mouse.Button == uv.MouseLeft
+	switch event.(type) {
+	case uv.MouseClickEvent:
+		if !left {
+			return false
+		}
 		oldSide := inside(a.sides[0])
 		if !oldSide && !inside(a.sides[1]) {
 			a.gutter, a.selection, a.dragging = false, nil, false
 			return true
 		}
-		row, column := a.cellAt(oldSide, mouse.Column, mouse.Row)
+		row, column := a.cellAt(oldSide, cx, cy)
 		l, onLine := a.lineOf(oldSide, row)
 		// A click on a line number picks that whole line; Shift extends the lines picked
 		// before, and a drag on the numbers picks more.
-		if onLine && a.onLineNumber(oldSide, mouse.Column) {
-			extend := mouse.Modifiers&config.ModShift != 0 && a.gutter && a.selection != nil && a.selection.OldSide == oldSide
+		if onLine && a.onLineNumber(oldSide, cx) {
+			extend := mouse.Mod.Contains(uv.ModShift) && a.gutter && a.selection != nil && a.selection.OldSide == oldSide
 			if !extend {
 				a.visualAnchor = sideRow{oldSide, row}
 			}
@@ -605,7 +614,7 @@ func (a *App) selectWithMouse(mouse MouseEvent) bool {
 		a.clicked = nil
 		if onLine {
 			a.clicked = &clickedPlace{l.isOld, l.file, l.line, column}
-			if mouse.Modifiers&(config.ModControl|config.ModAlt) != 0 {
+			if mouse.Mod.Contains(uv.ModCtrl) || mouse.Mod.Contains(uv.ModAlt) {
 				a.selection, a.dragging = nil, false
 				a.showDefinition()
 				return true
@@ -615,7 +624,10 @@ func (a *App) selectWithMouse(mouse MouseEvent) bool {
 		a.gutter, a.dragging = false, true
 		a.selection = &selection.Selection{OldSide: oldSide, Anchor: cell, Head: cell}
 		return true
-	case mouse.Kind == MouseDrag && left && a.dragging:
+	case uv.MouseMotionEvent:
+		if !left || !a.dragging {
+			return false
+		}
 		if a.selection == nil {
 			return true
 		}
@@ -627,7 +639,7 @@ func (a *App) selectWithMouse(mouse MouseEvent) bool {
 		} else if y+1 >= int(area.Y)+int(area.Height) {
 			a.position++
 		}
-		row, column := a.cellAt(sel.OldSide, mouse.Column, mouse.Row)
+		row, column := a.cellAt(sel.OldSide, cx, cy)
 		if a.gutter {
 			if _, ok := a.lineOf(sel.OldSide, row); ok {
 				a.setVisualHead(row)
@@ -637,7 +649,10 @@ func (a *App) selectWithMouse(mouse MouseEvent) bool {
 			a.selection = &sel
 		}
 		return true
-	case mouse.Kind == MouseUp && left && a.dragging:
+	case uv.MouseReleaseEvent:
+		if !left || !a.dragging {
+			return false
+		}
 		a.dragging = false
 		if a.gutter || a.selection == nil {
 			return true
@@ -765,39 +780,33 @@ func (a *App) copySelection() {
 }
 
 // horizontal is the new horizontal scroll for a sideways key or wheel event, if it is one.
-func (a *App) horizontal(event Event) (int, bool) {
+func (a *App) horizontal(event uv.Event, key uv.Key) (int, bool) {
 	if a.wrap {
 		return 0, false
 	}
 	step, half := 8, max(a.codeWidth/2, 1)
 	now := a.hscroll
 	back := func(by int) int { return max(a.hscroll-by, 0) }
-	switch event.Kind {
-	case EventKey:
-		key := event.Key
-		switch {
-		case isChar(key, 'l') || isCode(key, config.KeyRight):
+	switch e := event.(type) {
+	case uv.KeyPressEvent:
+		switch key.Code {
+		case 'l', uv.KeyRight:
 			return now + step, true
-		case isChar(key, 'h') || isCode(key, config.KeyLeft):
+		case 'h', uv.KeyLeft:
 			return back(step), true
-		case isChar(key, 'L'):
+		case 'L':
 			return now + half, true
-		case isChar(key, 'H'):
+		case 'H':
 			return back(half), true
-		case isChar(key, '0'):
+		case '0':
 			return 0, true
 		}
-	case EventMouse:
-		mouse := event.Mouse
-		shift := mouse.Modifiers&config.ModShift != 0
+	case uv.MouseWheelEvent:
+		shift := e.Mod.Contains(uv.ModShift)
 		switch {
-		case mouse.Kind == ScrollRight:
+		case e.Button == uv.MouseWheelRight, e.Button == uv.MouseWheelDown && shift:
 			return now + step, true
-		case mouse.Kind == ScrollLeft:
-			return back(step), true
-		case mouse.Kind == ScrollDown && shift:
-			return now + step, true
-		case mouse.Kind == ScrollUp && shift:
+		case e.Button == uv.MouseWheelLeft, e.Button == uv.MouseWheelUp && shift:
 			return back(step), true
 		}
 	}

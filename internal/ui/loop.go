@@ -12,7 +12,8 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"ribbon/internal/config"
+	uv "github.com/charmbracelet/ultraviolet"
+
 	"ribbon/internal/history"
 	"ribbon/internal/listen"
 	"ribbon/internal/moves"
@@ -106,7 +107,11 @@ func pickLoop(title string, lines []string) (int, bool, error) {
 	if err != nil {
 		return 0, false, err
 	}
-	defer term.Close()
+	in, err := startInput()
+	if err != nil {
+		return 0, false, err
+	}
+	defer in.stop()
 	filter, selected := "", 0
 	for {
 		words := strings.Fields(strings.ToLower(filter))
@@ -142,32 +147,28 @@ func pickLoop(title string, lines []string) (int, bool, error) {
 		if err != nil {
 			return 0, false, err
 		}
-		event, err := readEvent()
-		if err != nil {
-			return 0, false, err
-		}
-		if event.Kind != EventKey || event.Key.Kind == Release {
+		key, ok := keyOf(normalized(<-in.events))
+		if !ok {
 			continue
 		}
-		key := event.Key
-		ctrl := key.ctrl()
+		ctrl := ctrl(key)
 		switch {
-		case isCode(key, config.KeyEsc), isChar(key, 'c') && ctrl:
+		case key.Code == uv.KeyEscape, key.Code == 'c' && ctrl:
 			return 0, false, nil
-		case isCode(key, config.KeyEnter):
+		case key.Code == uv.KeyEnter:
 			if selected < len(shown) {
 				return shown[selected], true, nil
 			}
 			return 0, false, nil
-		case isCode(key, config.KeyDown), (isChar(key, 'n') || isChar(key, 'j')) && ctrl:
+		case key.Code == uv.KeyDown, (key.Code == 'n' || key.Code == 'j') && ctrl:
 			selected++
-		case isCode(key, config.KeyUp), (isChar(key, 'p') || isChar(key, 'k')) && ctrl:
+		case key.Code == uv.KeyUp, (key.Code == 'p' || key.Code == 'k') && ctrl:
 			selected = max(selected-1, 0)
-		case isCode(key, config.KeyBackspace):
+		case key.Code == uv.KeyBackspace:
 			filter = dropLastRune(filter)
 			selected = 0
-		case key.Code.Kind == config.KeyChar && !ctrl:
-			filter += string(key.Code.Char)
+		case key.Text != "":
+			filter += key.Text
 			selected = 0
 		}
 	}
@@ -228,7 +229,11 @@ func eventLoop(diffs []FileDiff, settings Settings, graphics Graphics, terminalC
 	if err != nil {
 		return Quit, err
 	}
-	defer func() { term.Close() }()
+	in, err := startInput()
+	if err != nil {
+		return Quit, err
+	}
+	defer func() { in.stop() }()
 	files := make([]*FileState, len(diffs))
 	for i, d := range diffs {
 		files[i] = newFileState(d)
@@ -399,6 +404,7 @@ func eventLoop(diffs []FileDiff, settings Settings, graphics Graphics, terminalC
 				if wanted != nil && view.Columns > 0 && view.Rows > 0 {
 					if pixmap, ok := ribbons.Rasterize(app.stream.blocks, emphasis, view, &app.theme.ribbons); ok {
 						writeOut(ribbons.KittyPlace(pixmap, parts.ribbons.X, parts.ribbons.Y, view))
+						term.Moved()
 					}
 				} else {
 					writeOut(ribbons.KittyDelete())
@@ -412,7 +418,7 @@ func eventLoop(diffs []FileDiff, settings Settings, graphics Graphics, terminalC
 
 		// Wait for input or for syntax colors, then handle everything already queued before
 		// drawing again, so a wheel burst draws once.
-		var next *Event
+		var next uv.Event
 	wait:
 		for next == nil {
 			// Claude, or a person in another terminal, can change the notes file at any time.
@@ -438,12 +444,7 @@ func eventLoop(diffs []FileDiff, settings Settings, graphics Graphics, terminalC
 					break
 				}
 			}
-			event, err := nextEvent(50 * time.Millisecond)
-			if err != nil {
-				return Quit, err
-			}
-			if event != nil {
-				next = event
+			if next = nextEvent(in, 50*time.Millisecond); next != nil {
 				continue
 			}
 			if app.job != nil {
@@ -521,8 +522,8 @@ func eventLoop(diffs []FileDiff, settings Settings, graphics Graphics, terminalC
 		}
 		page := max(bodyRows, 1)
 		for next != nil {
-			current := *next
-			if current.Kind == EventResize {
+			current := next
+			if _, ok := current.(uv.WindowSizeEvent); ok {
 				if err := term.Autoresize(); err != nil {
 					return Quit, err
 				}
@@ -533,16 +534,16 @@ func eventLoop(diffs []FileDiff, settings Settings, graphics Graphics, terminalC
 			}
 			if pending := app.pendingEdit; pending != nil {
 				app.pendingEdit = nil
+				in.stop()
 				edited := edit(pending.path, pending.line, graphics)
-				// A new terminal draws every cell again. (Clearing the old one asks the terminal
-				// for the cursor position, which can time out.)
-				writeOut(clearAll)
-				fresh, err := NewTerminal()
-				if err != nil {
+				if in, err = startInput(); err != nil {
 					return Quit, err
 				}
-				term.Close()
-				term = fresh
+				// A new terminal draws every cell again.
+				writeOut(clearAll)
+				if term, err = NewTerminal(); err != nil {
+					return Quit, err
+				}
 				lastImage = nil
 				if edited != nil {
 					app.say(fmt.Sprintf("cannot open the editor: %s", edited))
@@ -553,26 +554,19 @@ func eventLoop(diffs []FileDiff, settings Settings, graphics Graphics, terminalC
 			}
 			maxPosition = app.stream.scroll.MaxPosition(bodyRows)
 			app.position = min(app.position, maxPosition)
-			event, err := nextEvent(0)
-			if err != nil {
-				return Quit, err
-			}
-			next = event
+			next = nextEvent(in, 0)
 		}
 	}
 }
 
 // nextEvent is the next input event, or nil when none comes within timeout.
-func nextEvent(timeout time.Duration) (*Event, error) {
-	ready, err := pollEvent(timeout)
-	if err != nil || !ready {
-		return nil, err
+func nextEvent(in *input, timeout time.Duration) uv.Event {
+	select {
+	case e := <-in.events:
+		return normalized(e)
+	case <-time.After(timeout):
+		return nil
 	}
-	event, err := readEvent()
-	if err != nil {
-		return nil, err
-	}
-	return &event, nil
 }
 
 // samePtr is true when both are nil, or both point to equal values.

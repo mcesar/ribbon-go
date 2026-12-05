@@ -1,16 +1,20 @@
 package config
 
-import "testing"
+import (
+	"testing"
+
+	uv "github.com/charmbracelet/ultraviolet"
+)
 
 func TestParsesKeyNames(t *testing.T) {
 	cases := []struct {
 		spec string
-		want Key
+		want uv.Key
 	}{
-		{"x", Key{Char('x'), ModNone}},
-		{"ctrl-d", Key{Char('d'), ModControl}},
-		{"pagedown", Key{Code(KeyPageDown), ModNone}},
-		{"-", Key{Char('-'), ModNone}},
+		{"x", uv.Key{Code: 'x', Text: "x"}},
+		{"ctrl-d", uv.Key{Code: 'd', Mod: uv.ModCtrl}},
+		{"pagedown", uv.Key{Code: uv.KeyPgDown}},
+		{"-", uv.Key{Code: '-', Text: "-"}},
 	}
 	for _, c := range cases {
 		got, err := ParseKey(c.spec)

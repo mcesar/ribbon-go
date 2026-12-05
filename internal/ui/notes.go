@@ -10,12 +10,14 @@ import (
 	"strings"
 	"time"
 
-	"github.com/clipperhouse/displaywidth"
-	"ribbon/internal/config"
+	uv "github.com/charmbracelet/ultraviolet"
+
 	"ribbon/internal/history"
 	"ribbon/internal/model"
 	"ribbon/internal/notes"
 	"ribbon/internal/tour"
+
+	"github.com/clipperhouse/displaywidth"
 )
 
 // drawNoteList draws a centered list of every note; the selected one is highlighted.
@@ -679,18 +681,18 @@ func (a *App) startDraft(question bool) {
 // applyDraftKey is typing a note. Enter saves; Shift-Enter (or Alt-Enter, or Ctrl-J, for
 // terminals that don't tell Shift-Enter apart) starts a new line; Ctrl-P saves and posts it at
 // once in `ribbon pr`; Esc cancels.
-func (a *App) applyDraftKey(key KeyEvent, columns int) {
+func (a *App) applyDraftKey(key uv.Key, columns int) {
 	draft := a.noteDraft
 	if draft == nil {
 		return
 	}
-	ctrl, alt, shift := key.ctrl(), key.alt(), key.shift()
+	ctrl, alt, shift := ctrl(key), alt(key), shift(key)
 	text := &draft.text
 	code := key.Code
-	isEnter := code.Kind == config.KeyEnter
-	char := func(c rune) bool { return code == config.Char(c) }
+	isEnter := code == uv.KeyEnter
+	char := func(c rune) bool { return code == c }
 	switch {
-	case code.Kind == config.KeyEsc, char('c') && ctrl:
+	case code == uv.KeyEscape, char('c') && ctrl:
 		a.closeDraft()
 	case isEnter && (shift || alt), char('j') && ctrl:
 		text.Insert('\n')
@@ -700,36 +702,36 @@ func (a *App) applyDraftKey(key KeyEvent, columns int) {
 		a.saveDraft(true)
 	case isEnter:
 		a.saveDraft(false)
-	case code.Kind == config.KeyBackspace && (ctrl || alt), char('w') && ctrl:
+	case code == uv.KeyBackspace && (ctrl || alt), char('w') && ctrl:
 		text.DeleteWord()
-	case code.Kind == config.KeyBackspace:
+	case code == uv.KeyBackspace:
 		text.Backspace()
-	case code.Kind == config.KeyDelete:
+	case code == uv.KeyDelete:
 		text.Delete()
 	// Alt-Left and Alt-Right: terminals send them as Alt-B and Alt-F (Esc b, Esc f).
-	case code.Kind == config.KeyLeft && (ctrl || alt), char('b') && alt:
+	case code == uv.KeyLeft && (ctrl || alt), char('b') && alt:
 		text.WordLeft()
-	case code.Kind == config.KeyRight && (ctrl || alt), char('f') && alt:
+	case code == uv.KeyRight && (ctrl || alt), char('f') && alt:
 		text.WordRight()
 	case char('d') && alt:
 		text.DeleteWordForward()
-	case code.Kind == config.KeyLeft:
+	case code == uv.KeyLeft:
 		text.Left()
-	case code.Kind == config.KeyRight:
+	case code == uv.KeyRight:
 		text.Right()
-	case code.Kind == config.KeyUp:
+	case code == uv.KeyUp:
 		text.Vertical(columns, false)
-	case code.Kind == config.KeyDown:
+	case code == uv.KeyDown:
 		text.Vertical(columns, true)
-	case code.Kind == config.KeyHome, char('a') && ctrl:
+	case code == uv.KeyHome, char('a') && ctrl:
 		text.Home(columns)
-	case code.Kind == config.KeyEnd, char('e') && ctrl:
+	case code == uv.KeyEnd, char('e') && ctrl:
 		text.End(columns)
-	case code.Kind == config.KeyTab:
+	case plainTab(key):
 		text.InsertString("\t")
 	// Other Alt letters are not text (Option-letter for accents arrives without Alt).
-	case code.Kind == config.KeyChar && !ctrl && !alt:
-		text.Insert(code.Char)
+	case key.Text != "" && !alt:
+		text.InsertString(key.Text)
 	}
 }
 
@@ -790,32 +792,32 @@ func (a *App) pickNoteID(id string) {
 }
 
 // applyNoteList is a key in the note list.
-func (a *App) applyNoteList(key KeyEvent, selected int) {
+func (a *App) applyNoteList(key uv.Key, selected int) {
 	last := max(a.labelStart-1, 0)
 	code := key.Code
 	switch {
-	case code.Kind == config.KeyEsc || isChar(key, 'A') || isChar(key, 'q'):
+	case code == uv.KeyEscape || key.Code == 'A' || key.Code == 'q':
 		a.noteList = nil
-	case code.Kind == config.KeyEnter:
+	case code == uv.KeyEnter:
 		a.goToNote(selected)
 		a.noteList = nil
-	case isChar(key, 'x'):
+	case key.Code == 'x':
 		a.deleteNote(selected)
 		if a.labelStart > 0 {
 			a.noteList = new(min(selected, a.labelStart-1))
 		} else {
 			a.noteList = nil
 		}
-	case isChar(key, 'F') || isChar(key, 'D'):
+	case key.Code == 'F' || key.Code == 'D':
 		status := "dismissed"
-		if isChar(key, 'F') {
+		if key.Code == 'F' {
 			status = "open"
 		}
 		a.decide(selected, status, false)
 		a.noteList = new(selected)
-	case isChar(key, 'j') || code.Kind == config.KeyDown:
+	case key.Code == 'j' || code == uv.KeyDown:
 		a.noteList = new(min(selected+1, last))
-	case isChar(key, 'k') || code.Kind == config.KeyUp:
+	case key.Code == 'k' || code == uv.KeyUp:
 		a.noteList = new(max(selected-1, 0))
 	default:
 		a.noteList = new(selected)

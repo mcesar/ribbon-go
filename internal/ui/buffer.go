@@ -224,11 +224,6 @@ func (c *Cell) SetStyle(s Style) *Cell {
 // Reset makes the cell empty.
 func (c *Cell) Reset() { *c = Cell{} }
 
-func (c *Cell) equal(o *Cell) bool {
-	return c.Symbol() == o.Symbol() && c.Underline == o.Underline &&
-		c.Fg == o.Fg && c.Bg == o.Bg && c.Modifier == o.Modifier
-}
-
 // cellWidth is the columns a symbol fills.
 func cellWidth(s string) int {
 	if len(s) == 1 {

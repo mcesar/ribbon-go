@@ -34,6 +34,7 @@ import (
 	"time"
 	"unicode"
 
+	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/dsnet/try"
 	"github.com/jessevdk/go-flags"
 	"golang.org/x/term"
@@ -196,7 +197,7 @@ type Options struct {
 	wrap         bool
 	layout       ui.LayoutMode
 	// keys from the config file: a key, and the key it acts as.
-	keys [][2]config.Key
+	keys [][2]uv.Key
 	// listen is the socket to take commands on (`--listen`); an empty path means the default
 	// one.
 	listen *string
@@ -216,7 +217,7 @@ type Options struct {
 func (o *Options) clone() *Options {
 	c := *o
 	c.positional = append([]string(nil), o.positional...)
-	c.keys = append([][2]config.Key(nil), o.keys...)
+	c.keys = append([][2]uv.Key(nil), o.keys...)
 	c.exclude = append([]string(nil), o.exclude...)
 	return &c
 }
@@ -1577,7 +1578,7 @@ func run() (_ int, err error) {
 		ScrollOff:    options.scrollOff,
 		Wrap:         options.wrap,
 		Layout:       options.layout,
-		Keys:         append([][2]config.Key(nil), options.keys...),
+		Keys:         append([][2]uv.Key(nil), options.keys...),
 		NotesFile:    notes.NotesFile(top),
 		Commands:     commands,
 		Checks:       checks,

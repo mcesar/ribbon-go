@@ -7,16 +7,26 @@ import (
 	"testing"
 	"unicode/utf8"
 
+	uv "github.com/charmbracelet/ultraviolet"
+
 	"ribbon/internal/fixture"
 )
 
-func keyText(key Key) string {
-	names := map[KeyKind]string{KeyBackspace: "Backspace", KeyEnter: "Enter", KeyLeft: "Left", KeyRight: "Right", KeyUp: "Up", KeyDown: "Down", KeyHome: "Home", KeyEnd: "End", KeyPageUp: "PageUp", KeyPageDown: "PageDown", KeyTab: "Tab", KeyEsc: "Esc"}
-	code := names[key.Code.Kind]
-	if key.Code.Kind == KeyChar {
-		code = fmt.Sprintf("char:%d", key.Code.Char)
+// keyText is a key as the Rust fixtures write it, with crossterm's modifier bits.
+func keyText(key uv.Key) string {
+	names := map[rune]string{uv.KeyBackspace: "Backspace", uv.KeyEnter: "Enter", uv.KeyLeft: "Left", uv.KeyRight: "Right", uv.KeyUp: "Up", uv.KeyDown: "Down", uv.KeyHome: "Home", uv.KeyEnd: "End", uv.KeyPgUp: "PageUp", uv.KeyPgDown: "PageDown", uv.KeyTab: "Tab", uv.KeyEscape: "Esc"}
+	code, ok := names[key.Code]
+	if !ok {
+		code = fmt.Sprintf("char:%d", key.Code)
 	}
-	return fmt.Sprintf("%s/%d", code, key.Modifiers)
+	modifiers := 0
+	if key.Mod.Contains(uv.ModCtrl) {
+		modifiers |= 2
+	}
+	if key.Mod.Contains(uv.ModAlt) {
+		modifiers |= 4
+	}
+	return fmt.Sprintf("%s/%d", code, modifiers)
 }
 
 // runeQuestion is true when ? meets a character of more than one byte: the Rust code matched

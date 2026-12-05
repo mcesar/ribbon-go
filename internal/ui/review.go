@@ -5,7 +5,8 @@ import (
 	"fmt"
 	"time"
 
-	"ribbon/internal/config"
+	uv "github.com/charmbracelet/ultraviolet"
+
 	"ribbon/internal/github"
 	"ribbon/internal/listen"
 	"ribbon/internal/notes"
@@ -33,17 +34,17 @@ var verdicts = map[rune]github.Verdict{'c': github.Comment, 'a': github.Approve,
 
 // applyReviewKey handles keys while making a review: c/a/r pick the verdict, then the summary
 // is typed.
-func (a *App) applyReviewKey(key KeyEvent) {
+func (a *App) applyReviewKey(key uv.Key) {
 	review := a.review
 	if review == nil {
 		return
 	}
-	ctrl := key.ctrl()
-	cancel := isCode(key, config.KeyEsc) || (ctrl && isChar(key, 'c'))
+	ctrl := ctrl(key)
+	cancel := key.Code == uv.KeyEscape || (ctrl && key.Code == 'c')
 	switch {
 	case review.verdict == nil:
-		verdict, ok := verdicts[key.Code.Char]
-		if !ok || key.Code.Kind != config.KeyChar || cancel {
+		verdict, ok := verdicts[key.Code]
+		if !ok || cancel {
 			a.review = nil
 			a.say("review canceled")
 			return
@@ -58,14 +59,14 @@ func (a *App) applyReviewKey(key KeyEvent) {
 	default:
 		verdict := *review.verdict
 		switch {
-		case isCode(key, config.KeyEnter):
+		case key.Code == uv.KeyEnter:
 			a.review = nil
 			writeOut(keysOn)
 			a.post(review.notes, verdict, review.summary)
-		case isCode(key, config.KeyBackspace):
+		case key.Code == uv.KeyBackspace:
 			review.summary = dropLastRune(review.summary)
-		case key.Code.Kind == config.KeyChar && !ctrl:
-			review.summary += string(key.Code.Char)
+		case key.Text != "":
+			review.summary += key.Text
 		}
 	}
 }
