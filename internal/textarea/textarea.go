@@ -7,7 +7,7 @@ import (
 	"strings"
 	"unicode"
 
-	"ribbon/internal/width"
+	"github.com/clipperhouse/displaywidth"
 )
 
 // TextArea is the text and its cursor. The zero value is empty.
@@ -17,7 +17,7 @@ type TextArea struct {
 	cursor int
 }
 
-var charWidth = width.CharOr0
+var charWidth = displaywidth.Rune
 
 // columnsOf is the display width of chars.
 func columnsOf(chars []rune) int {

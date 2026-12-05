@@ -11,11 +11,9 @@ import (
 	"github.com/dsnet/try"
 )
 
-func TestLanguagesInUseGetARealSyntax(t *testing.T) {
-	defer try.F(t.Fatal)
-	h := try.E1(New(DefaultTheme))
-	for _, p := range []string{"a.ts", "a.tsx", "a.js", "a.json", "a.toml", "a.rs", "a.py", "a.sql", "a.yml", "a.md"} {
-		if name := h.syntaxFor(p, nil).Name; name == "Plain Text" {
+func TestLanguagesInUseGetARealLexer(t *testing.T) {
+	for _, p := range []string{"a.ts", "a.tsx", "a.js", "a.json", "a.toml", "a.rs", "a.py", "a.sql", "a.yml", "a.md", "a.go", "Makefile"} {
+		if name := lexerFor(p, nil).Config().Name; name == "plaintext" {
 			t.Errorf("%s", p)
 		}
 	}
@@ -23,7 +21,7 @@ func TestLanguagesInUseGetARealSyntax(t *testing.T) {
 
 func TestFindsCommentsInAnyTheme(t *testing.T) {
 	defer try.F(t.Fatal)
-	h := try.E1(New("base16-ocean.dark"))
+	h := try.E1(New("monokai"))
 	lines := []string{"let a = 1 // note", "/* block", "   still */ b()"}
 	ranges := h.CommentRanges("a.ts", lines, []bool{true, true, true})
 	want := []string{"// note", "/* block", "   still */"}
@@ -58,27 +56,62 @@ func TestTerminalThemeUsesThePalette(t *testing.T) {
 			t.Errorf("%s: got %v (%v), want %v; tokens %v", needle, got, ok, want, tokens)
 		}
 	}
-	check("let", Ansi(redMarker))
-	check("number", Ansi(yellowMarker))
-	check("a", Ansi(blueMarker))
-	check("note", Comment)
+	check("let", Ansi(red))
+	check("number", Ansi(yellow))
+	check("'a'", Ansi(blue))
+	check("// note", Comment)
 	check("total", Plain)
 }
 
 func TestUnknownThemeListsTheThemes(t *testing.T) {
 	_, err := New("nope")
-	want := `unknown theme "nope"; available: terminal, InspiredGitHub, Solarized (dark), Solarized (light), base16-eighties.dark, base16-mocha.dark, base16-ocean.dark, base16-ocean.light`
-	if err == nil || err.Error() != want {
+	if err == nil || !strings.HasPrefix(err.Error(), `unknown theme "nope"; available: terminal, `) || !strings.Contains(err.Error(), "monokai") {
 		t.Fatalf("got %v", err)
 	}
 }
 
-func TestFindsTheSyntaxByFirstLine(t *testing.T) {
-	h, _ := New(DefaultTheme)
-	for line, want := range map[string]string{"#!/usr/bin/env python3": "Python", "#!/bin/bash": "Bourne Again Shell (bash)", "#!/usr/bin/env node": "JavaScript (Babel)", "commit 0123abcd": "Git Log"} {
-		if got := h.syntaxFor("script", []string{line}).Name; got != want {
+func TestThemeColors(t *testing.T) {
+	defer try.F(t.Fatal)
+	h := try.E1(New("Monokai"))
+	if bg, fg, ok := h.Colors(); !ok || bg != (Rgb{0x27, 0x28, 0x22}) || fg != (Rgb{0xf8, 0xf8, 0xf2}) {
+		t.Errorf("got %v %v %v", bg, fg, ok)
+	}
+	tokens := h.Highlight("a.go", []string{"func main() {}"})[0]
+	if tokens[0].Text != "func" || tokens[0].Paint.Kind != PaintRgb {
+		t.Errorf("got %v", tokens)
+	}
+}
+
+func TestFindsTheLexerByFirstLine(t *testing.T) {
+	for line, want := range map[string]string{"#!/usr/bin/env python3": "Python", "#!/bin/bash": "Bash", "#!/usr/bin/env node": "JavaScript", "#!/bin/sh -e": "Bash"} {
+		if got := lexerFor("script", []string{line}).Config().Name; got != want {
 			t.Errorf("%q: got %s, want %s", line, got, want)
 		}
+	}
+}
+
+func TestTokensCoverEveryLine(t *testing.T) {
+	defer try.F(t.Fatal)
+	h := try.E1(New(DefaultTheme))
+	lines := []string{"package main", "", "\t// a \"comment\"", "func f() string { return `x` }", "\r"}
+	for i, tokens := range h.Highlight("a.go", lines) {
+		var b strings.Builder
+		for _, tok := range tokens {
+			b.WriteString(tok.Text)
+		}
+		if b.String() != lines[i] {
+			t.Errorf("line %d: got %q", i, b.String())
+		}
+	}
+}
+
+func TestCommentRangesOnlyParseWantedLines(t *testing.T) {
+	defer try.F(t.Fatal)
+	h := try.E1(New(DefaultTheme))
+	lines := []string{"/* a", "b */", "c // d"}
+	ranges := h.CommentRanges("a.c", lines, []bool{false, true, true})
+	if len(ranges[0]) != 0 || len(ranges[2]) != 1 || lines[2][ranges[2][0].Start:] != "// d" {
+		t.Errorf("got %v", ranges)
 	}
 }
 

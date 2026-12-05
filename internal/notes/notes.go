@@ -26,8 +26,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/clipperhouse/displaywidth"
 	"ribbon/internal/model"
-	"ribbon/internal/width"
 )
 
 // Note is one note. An empty string is a field the note does not have.
@@ -399,7 +399,7 @@ func Wrap(text string, cols int) []string {
 		for word := range strings.SplitSeq(paragraph, " ") {
 			wordWidth := 0
 			for _, c := range word {
-				wordWidth += width.CharOr0(c)
+				wordWidth += displaywidth.Rune(c)
 			}
 			if used > 0 && used+1+wordWidth > cols {
 				rows = append(rows, row.String())
@@ -411,7 +411,7 @@ func Wrap(text string, cols int) []string {
 				used++
 			}
 			for _, c := range word {
-				w := width.CharOr0(c)
+				w := displaywidth.Rune(c)
 				if used+w > cols {
 					rows = append(rows, row.String())
 					row.Reset()

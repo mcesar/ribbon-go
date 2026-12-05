@@ -10,12 +10,12 @@ import (
 	"strings"
 	"time"
 
+	"github.com/clipperhouse/displaywidth"
 	"ribbon/internal/config"
 	"ribbon/internal/history"
 	"ribbon/internal/model"
 	"ribbon/internal/notes"
 	"ribbon/internal/tour"
-	"ribbon/internal/width"
 )
 
 // drawNoteList draws a centered list of every note; the selected one is highlighted.
@@ -174,14 +174,14 @@ func renderBorderedBlock(buf *Buffer, area Rect, borderStyle Style, top, bottom 
 
 // spanWidth is the width of a span in columns, up to the largest uint16.
 func spanWidth(span Span) uint16 {
-	return uint16(min(width.String(span.Content), 0xffff))
+	return uint16(min(displaywidth.String(span.Content), 0xffff))
 }
 
 // lineWidth is the width of a line in columns, up to the largest uint16.
 func lineWidth(line Line) uint16 {
 	w := 0
 	for _, span := range line.Spans {
-		w += width.String(span.Content)
+		w += displaywidth.String(span.Content)
 	}
 	return uint16(min(w, 0xffff))
 }

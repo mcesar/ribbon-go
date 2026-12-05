@@ -111,7 +111,7 @@ const help = "ribbon - side-by-side diff with IntelliJ-style ribbons (Kitty grap
 	"    --scroll-off N              rows kept above a change, match, or note the view jumps to,\n" +
 	"                                and around the keyboard selection (default: 3)\n" +
 	"    -U, --context N             unchanged lines shown around each change (default: 3)\n" +
-	"    --theme NAME                terminal (default: the terminal's own colors), or a syntect theme\n" +
+	"    --theme NAME                terminal (default: the terminal's own colors), or a chroma style\n" +
 	"    --graphics auto|kitty|blocks\n" +
 	"                                how to draw ribbons (default: auto)\n" +
 	"    --name PATH                 name to show and to pick syntax by (two-file mode)\n" +

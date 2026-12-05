@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"ribbon/internal/width"
+	"github.com/clipperhouse/displaywidth"
 )
 
 type style struct{}
@@ -33,8 +33,8 @@ func pieces() []Piece[style] {
 
 func TestDropsTheLeastImportantPiecesFirst(t *testing.T) {
 	wide := text(Fit(pieces(), 80, style{}))
-	if width.String(wide) != 80 {
-		t.Errorf("wide width %d", width.String(wide))
+	if displaywidth.String(wide) != 80 {
+		t.Errorf("wide width %d", displaywidth.String(wide))
 	}
 	if !strings.HasPrefix(wide, " main.rs 1/2  ·  +5 −2  ·  2 open notes") {
 		t.Errorf("wide %q", wide)
@@ -43,8 +43,8 @@ func TestDropsTheLeastImportantPiecesFirst(t *testing.T) {
 		t.Errorf("wide %q", wide)
 	}
 	narrow := text(Fit(pieces(), 40, style{}))
-	if width.String(narrow) != 40 {
-		t.Errorf("narrow width %d", width.String(narrow))
+	if displaywidth.String(narrow) != 40 {
+		t.Errorf("narrow width %d", displaywidth.String(narrow))
 	}
 	if strings.Contains(narrow, "+5") || strings.Contains(narrow, "n next") {
 		t.Errorf("narrow %q", narrow)

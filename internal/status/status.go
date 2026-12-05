@@ -11,8 +11,8 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/clipperhouse/displaywidth"
 	"ribbon/internal/search"
-	"ribbon/internal/width"
 )
 
 // Span is a piece of text with one style.
@@ -50,7 +50,7 @@ func (p Piece[S]) width() int { return spansWidth(p.Spans) }
 func spansWidth[S any](spans []Span[S]) int {
 	sum := 0
 	for _, s := range spans {
-		sum += width.String(s.Content)
+		sum += displaywidth.String(s.Content)
 	}
 	return sum
 }
@@ -73,7 +73,7 @@ func Fit[S any](pieces []Piece[S], columns int, style S) []Span[S] {
 				count++
 			}
 		}
-		return sum + width.String(gap)*max(count-1, 0)
+		return sum + displaywidth.String(gap)*max(count-1, 0)
 	}
 	needed := func() int {
 		left, right := side(false, leftGap), side(true, rightGap)

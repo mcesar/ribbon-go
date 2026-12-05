@@ -6,7 +6,7 @@ import (
 
 	"github.com/clipperhouse/uax29/v2/graphemes"
 
-	"ribbon/internal/width"
+	"github.com/clipperhouse/displaywidth"
 )
 
 // This file holds the screen model, after ratatui-core 0.1.2: colors, styles, cells, the cell
@@ -234,7 +234,7 @@ func cellWidth(s string) int {
 	if len(s) == 1 {
 		return 1
 	}
-	w := width.String(s) + strings.Count(s, "\uFF9E") + strings.Count(s, "\uFF9F")
+	w := displaywidth.String(s) + strings.Count(s, "\uFF9E") + strings.Count(s, "\uFF9F")
 	return min(w, 0xffff)
 }
 

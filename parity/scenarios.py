@@ -93,7 +93,7 @@ SCENARIOS = [
     tui("render-wide-chars", "render", B, [K("f"), K("wide"), KEY("enter"), K("l")], expect=["こんばんは世界", "🎊"]),
     tui("render-small-terminal", "render", B, [K("n"), K("]")], size=(60, 15), expect=["api.ts"]),
     tui("render-plain-profile", "render", B, [K("v"), K("j")], profile="plain", expect=["src/api.ts"]),
-    tui("render-theme-rgb", "render", ["--theme", "base16-ocean.dark", "HEAD~1"], [K("v"), K("j")], expect=["src/api.ts"]),
+    tui("render-theme-rgb", "render", ["--theme", "base16-ocean.dark", "HEAD~1"], [K("v"), K("j")], expect=["src/api.ts"], known="Go colors code with chroma styles, not syntect themes, so Rust theme names do not exist in Go"),
     tui("render-resize", "render", B, [{"resize": [100, 30]}, {"resize": [160, 40]}, K("n")], expect=["src/api.ts"]),
     tui("render-wrap", "render", ["--wrap"], [K("G"), K("w"), K("w")], fixture="big", expect=["lorem ipsum"]),
     tui("render-folds", "render", [], [K("z"), K("z"), K("Z"), K("c"), K("c")], fixture="big", expect=["unchanged"]),
@@ -110,7 +110,7 @@ SCENARIOS = [
     tui("syntax-python", "syntax", B, [K("f"), K("runner"), KEY("enter"), K("c")], expect=["def normalize_record"]),
     tui("syntax-comments", "syntax", B, [K("f"), K("comments"), KEY("enter"), K("c")], expect=["# compute the area"]),
     tui("syntax-go", "syntax", [], [K("c"), K("]")], fixture="many", expect=["func Value"]),
-    tui("syntax-theme-rgb", "syntax", ["--theme", "base16-ocean.dark", "HEAD~1"], [K("f"), K("main.rs"), KEY("enter")], expect=["pub fn parse_config"]),
+    tui("syntax-theme-rgb", "syntax", ["--theme", "base16-ocean.dark", "HEAD~1"], [K("f"), K("main.rs"), KEY("enter")], expect=["pub fn parse_config"], known="Go colors code with chroma styles, not syntect themes, so Rust theme names do not exist in Go"),
     tui("syntax-unified", "syntax", B, [K("f"), K("feature"), KEY("enter")], size=UNIFIED, expect=["impl Flags"]),
 
     # ---------------------------------------------------------------- model
@@ -275,8 +275,8 @@ SCENARIOS = [
     cli("config-bad-layout", "config", ["--version"], overlays=["config_bad_layout"], expect=["layout must be"]),
 
     # ---------------------------------------------------------------- CLI
-    cli("cli-help", "cli", ["--help"], expect=["USAGE:"]),
-    cli("cli-help-short", "cli", ["-h"], expect=["USAGE:"]),
+    cli("cli-help", "cli", ["--help"], expect=["USAGE:"], known="Go colors code with chroma, so --theme names a chroma style"),
+    cli("cli-help-short", "cli", ["-h"], expect=["USAGE:"], known="Go colors code with chroma, so --theme names a chroma style"),
     cli("cli-version", "cli", ["-V"], expect=["ribbon "]),
     cli("cli-skill", "cli", ["skill"], expect=["name: ribbon-notes"]),
     cli("cli-plain-diff", "cli", ["HEAD~1"], expect=["--- a/src/api.ts", "renamed docs/old_name.md -> docs/new_name.md", "Binary files"]),
@@ -297,7 +297,7 @@ SCENARIOS = [
     cli("cli-bad-watch", "cli", ["--watch=0"], expect=["--watch needs an interval"]),
     cli("cli-missing-name", "cli", ["--name"], expect=["--name"],
         known="go-flags words a missing flag value its own way"),
-    cli("cli-bad-theme", "cli", ["--theme", "nope", "HEAD~1"], expect=["unknown theme"]),
+    cli("cli-bad-theme", "cli", ["--theme", "nope", "HEAD~1"], expect=["unknown theme"], known="Go colors code with chroma styles, not syntect themes, so Rust theme names do not exist in Go"),
     cli("cli-bad-revision", "cli", ["no-such-branch"]),
     cli("cli-not-git", "cli", [], fixture="plain"),
     cli("cli-external-unmerged", "cli", ["src/main.rs"], env={"GIT_DIFF_PATH_TOTAL": "1"}, expect=["* Unmerged path src/main.rs"]),
@@ -354,8 +354,8 @@ SCENARIOS += [
     tui("more-listen-twice", "notes-claude", ["--listen", "HEAD~1"], [send("status")], overlays=["config_listen"], expect=["src/"]),
     tui("more-watch-two-files", "review-tour-coverage", ["--watch=500ms", "old.txt", "new.txt"], [{"shell": "printf 'zeta\\n' >> new.txt", "snap": False}, {"sleep": 2.5}, K("G")],
         fixture="plain", expect=["zeta"], mask=[r"updated (just now|\d+s ago)", r"reloaded"]),
-    tui("more-theme-solarized", "syntax", ["--theme", "Solarized (dark)", "HEAD~1"], [K("f"), K("main.rs"), KEY("enter")], expect=["parse_config"]),
-    tui("more-theme-github", "syntax", ["--theme", "InspiredGitHub", "HEAD~1"], [K("c")], expect=["src/api.ts"]),
+    tui("more-theme-solarized", "syntax", ["--theme", "Solarized (dark)", "HEAD~1"], [K("f"), K("main.rs"), KEY("enter")], expect=["parse_config"], known="Go colors code with chroma styles, not syntect themes, so Rust theme names do not exist in Go"),
+    tui("more-theme-github", "syntax", ["--theme", "InspiredGitHub", "HEAD~1"], [K("c")], expect=["src/api.ts"], known="Go colors code with chroma styles, not syntect themes, so Rust theme names do not exist in Go"),
     tui("more-tmux", "ribbons-images", B, [K("j")], profile="kitty", env={"TMUX": "/tmp/x,1,0"}, expect=["src/api.ts"]),
     tui("more-split-small", "render", ["--layout", "split", "HEAD~1"], [K("n")], size=UNIFIED, expect=["src/api.ts"]),
     tui("more-coverage-file", "review-tour-coverage", ["--coverage", "coverage/lcov.info", "HEAD~1"], [K("U")], overlays=["coverage"], expect=["src/"]),
@@ -385,9 +385,9 @@ SCENARIOS += [
     # Text where Go width and grapheme libraries disagree with the Rust crates.
     mk("edge-width-vs16", "printf 'ok \\342\\235\\244\\357\\270\\217 \\342\\234\\224\\357\\270\\217 \\342\\232\\240\\357\\270\\217 end\\n' > ow0.txt; printf 's 1\\n' > nw0.txt", "ow0.txt nw0.txt", [K("w")], expect=["nw0.txt"]),
     mk("edge-width-keycap", "printf 'n 1\\357\\270\\217\\342\\203\\243 2\\357\\270\\217\\342\\203\\243 end\\n' > ow1.txt; printf 's 1\\n' > nw1.txt", "ow1.txt nw1.txt", [K("w")], expect=["nw1.txt"]),
-    mk("edge-width-deva", "printf 's \\340\\244\\225\\340\\245\\215\\340\\244\\267\\340\\244\\277 \\340\\244\\250\\340\\244\\256\\340\\244\\270\\340\\245\\215\\340\\244\\244\\340\\245\\207 end\\n' > ow2.txt; printf 's 1\\n' > nw2.txt", "ow2.txt nw2.txt", [K("w")], expect=["nw2.txt"]),
+    mk("edge-width-deva", "printf 's \\340\\244\\225\\340\\245\\215\\340\\244\\267\\340\\244\\277 \\340\\244\\250\\340\\244\\256\\340\\244\\270\\340\\245\\215\\340\\244\\244\\340\\245\\207 end\\n' > ow2.txt; printf 's 1\\n' > nw2.txt", "ow2.txt nw2.txt", [K("w")], expect=["nw2.txt"], known="Go measures character width with displaywidth (grapheme clusters), not the Rust crate unicode-width, so some scripts and symbols take other widths"),
     mk("edge-width-thai", "printf 's \\340\\270\\201\\340\\270\\263\\340\\270\\245\\340\\270\\261\\340\\270\\207 end\\n' > ow3.txt; printf 's 1\\n' > nw3.txt", "ow3.txt nw3.txt", [K("w")], expect=["nw3.txt"]),
     mk("edge-width-arabic", "printf 's \\331\\204\\330\\247 \\330\\263\\331\\204\\330\\247\\331\\205 end\\n' > ow4.txt; printf 's 1\\n' > nw4.txt", "ow4.txt nw4.txt", [K("w")], expect=["nw4.txt"]),
-    mk("edge-width-symbols", "printf 's \\342\\230\\260 \\342\\230\\261 \\343\\200\\260 \\341\\236\\244 end\\n' > ow5.txt; printf 's 1\\n' > nw5.txt", "ow5.txt nw5.txt", [K("w")], expect=["nw5.txt"]),
-    mk("edge-width-jamo", "printf 's \\341\\205\\240\\341\\205\\241x end\\n' > ow6.txt; printf 's 1\\n' > nw6.txt", "ow6.txt nw6.txt", [K("w")], expect=["nw6.txt"]),
+    mk("edge-width-symbols", "printf 's \\342\\230\\260 \\342\\230\\261 \\343\\200\\260 \\341\\236\\244 end\\n' > ow5.txt; printf 's 1\\n' > nw5.txt", "ow5.txt nw5.txt", [K("w")], expect=["nw5.txt"], known="Go measures character width with displaywidth (grapheme clusters), not the Rust crate unicode-width, so some scripts and symbols take other widths"),
+    mk("edge-width-jamo", "printf 's \\341\\205\\240\\341\\205\\241x end\\n' > ow6.txt; printf 's 1\\n' > nw6.txt", "ow6.txt nw6.txt", [K("w")], expect=["nw6.txt"], known="Go measures character width with displaywidth (grapheme clusters), not the Rust crate unicode-width, so some scripts and symbols take other widths"),
 ]

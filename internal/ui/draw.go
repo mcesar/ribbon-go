@@ -7,6 +7,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/clipperhouse/displaywidth"
 	"ribbon/internal/define"
 	"ribbon/internal/edits"
 	"ribbon/internal/highlight"
@@ -16,11 +17,10 @@ import (
 	"ribbon/internal/search"
 	selection "ribbon/internal/select"
 	"ribbon/internal/status"
-	"ribbon/internal/width"
 )
 
 // strWidth is the width of s in columns. Use it where a local variable hides package width.
-func strWidth(s string) int { return width.String(s) }
+func strWidth(s string) int { return displaywidth.String(s) }
 
 // codeArea is where code starts on a side, and how many columns it has. Line numbers are on
 // the right edge of the side, or on its left edge.
@@ -366,7 +366,7 @@ func skipColumns(spans []Span, columns int) []Span {
 		}
 		var text strings.Builder
 		for _, c := range span.Content {
-			w := width.CharOr0(c)
+			w := displaywidth.Rune(c)
 			switch {
 			case left == 0:
 				text.WriteRune(c)

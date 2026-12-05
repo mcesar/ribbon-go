@@ -16,7 +16,8 @@ Usage (run with: env -u PYTHONPATH parity/.venv/bin/python parity/run.py ...):
     run.py --only NAME[,NAME]  some scenarios (also shell patterns: 'notes-*')
     run.py --show NAME         print the reference screens of one scenario (Rust only)
     run.py --syntax-lenient    compare foreground colors only outside syntax-colored code, and
-                               report syntax color mismatches as a percentage
+                               report syntax color mismatches as a percentage. Go colors code
+                               with chroma, not syntect, so this is the normal mode for Go
     run.py --ribbons-strict    compare the ribbon column exactly; by default half-block ribbon cells
                                may differ in color and at their edges, and kitty image pixels by
                                up to 40 levels, because Go uses another rasterizer

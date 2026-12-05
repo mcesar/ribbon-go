@@ -12,7 +12,7 @@ import (
 	"slices"
 	"strings"
 
-	"ribbon/internal/width"
+	"github.com/clipperhouse/displaywidth"
 )
 
 // TabWidth is the screen columns of a tab, as drawn.
@@ -61,7 +61,7 @@ func charWidth(c rune) int {
 	if c == '\t' {
 		return TabWidth
 	}
-	return width.CharOr0(c)
+	return displaywidth.Rune(c)
 }
 
 // LineWidth is the display width of a line, with tabs drawn as spaces.

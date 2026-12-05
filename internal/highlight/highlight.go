@@ -1,27 +1,28 @@
-// Package highlight gives syntax colors.
+// Package highlight gives syntax colors, with chroma.
 //
 // The default `terminal` theme colors code with the terminal's own ANSI palette, so it follows
-// the terminal's color scheme. Any syntect theme name gives that theme's RGB colors instead.
+// the terminal's color scheme. Any chroma style name gives that style's RGB colors instead.
 //
-// It finds a file's syntax by extension, then file name, then first line, and colors with
-// ribbon/syntect and bat's syntax set and themes.
+// It finds a file's lexer by its name, then by its first lines.
 package highlight
 
 import (
+	"cmp"
 	"fmt"
-	"maps"
 	"os"
-	"path"
-	"slices"
+	"path/filepath"
 	"strconv"
 	"strings"
 
+	"github.com/alecthomas/chroma/v2"
+	"github.com/alecthomas/chroma/v2/lexers"
+	"github.com/alecthomas/chroma/v2/styles"
+
 	"ribbon/internal/edits"
-	"ribbon/syntect"
 )
 
 // Rgb is a color as red, green and blue.
-type Rgb = syntect.Color
+type Rgb [3]uint8
 
 // PaintKind tells which kind of Paint a value is.
 type PaintKind uint8
@@ -53,9 +54,6 @@ var Comment = Paint{Kind: PaintComment}
 // Ansi returns the paint for an ANSI palette color, 1 to 7.
 func Ansi(index uint8) Paint { return Paint{Kind: PaintAnsi, Ansi: index} }
 
-// RgbPaint returns the paint for a theme color.
-func RgbPaint(c Rgb) Paint { return Paint{Kind: PaintRgb, Rgb: c} }
-
 // Token is one colored piece of a line.
 type Token struct {
 	Paint Paint
@@ -70,187 +68,198 @@ const maxHighlightLines = 30_000
 // DefaultTheme is the theme that uses the terminal's palette.
 const DefaultTheme = "terminal"
 
-// Category markers for the terminal theme, carried in the red channel: 0 plain, 1 to 7 an ANSI
-// palette color, 8 a comment.
+// ANSI palette colors of the terminal theme.
 const (
-	plainMarker   uint8 = 0
-	redMarker     uint8 = 1
-	yellowMarker  uint8 = 3
-	blueMarker    uint8 = 4
-	magentaMarker uint8 = 5
-	commentMarker uint8 = 8
+	red     uint8 = 1
+	yellow  uint8 = 3
+	blue    uint8 = 4
+	magenta uint8 = 5
 )
 
-func terminalTheme() *syntect.Theme {
-	item := func(sel string, marker uint8) syntect.ThemeItem {
-		return syntect.ThemeItem{Selectors: sel, Foreground: &Rgb{marker, 0, 0}}
+// terminalPaint is the terminal theme's paint for a token type.
+func terminalPaint(t chroma.TokenType) Paint {
+	switch {
+	case isComment(t):
+		return Comment
+	case t == chroma.KeywordType, t == chroma.NameClass, t == chroma.NameException, t == chroma.NameAttribute,
+		t == chroma.NameBuiltin:
+		return Ansi(yellow)
+	case t == chroma.KeywordConstant, t == chroma.NameConstant, t.InCategory(chroma.Literal):
+		return Ansi(blue)
+	case t.InCategory(chroma.Keyword), t == chroma.NameTag, t == chroma.NameBuiltinPseudo, t.InSubCategory(chroma.CommentPreproc):
+		return Ansi(red)
+	case t.InSubCategory(chroma.NameFunction), t == chroma.NameDecorator:
+		return Ansi(magenta)
 	}
-	return syntect.NewTheme("terminal", &Rgb{plainMarker, 0, 0}, nil,
-		[]syntect.ThemeItem{
-			item("keyword, storage, variable.language, entity.name.tag", redMarker),
-			item("entity.name.type, support.type, support.class, entity.name.class, entity.other.inherited-class, entity.other.attribute-name, storage.type.primitive", yellowMarker),
-			item("constant, variable.other.constant, support.constant, string, meta.attribute-with-value string", blueMarker),
-			item("entity.name.function, support.function, variable.function, meta.function-call.generic", magentaMarker),
-			item("comment, punctuation.definition.comment", commentMarker),
-		})
+	return Plain
 }
 
-// fileName is the last element of p, or "" when p ends in "." or ".." or has none.
-func fileName(p string) string {
-	name := path.Base(p)
-	if name == "." || name == ".." || name == "/" {
-		return ""
-	}
-	return name
-}
-
-// extension is the text after the last dot of the file name, without the dot. A name whose
-// only dot is its first character, such as ".bashrc", has none.
-func extension(p string) string {
-	name := fileName(p)
-	i := strings.LastIndexByte(name, '.')
-	if i <= 0 {
-		return ""
-	}
-	return name[i+1:]
+func isComment(t chroma.TokenType) bool {
+	return t.InCategory(chroma.Comment) && !t.InSubCategory(chroma.CommentPreproc)
 }
 
 // Highlighter colors code with one theme.
 type Highlighter struct {
-	theme    *syntect.Theme
-	terminal bool
-	// markers is the category theme, also used to find comments whatever theme draws the
-	// screen.
-	markers *syntect.Theme
+	// style is nil for the terminal theme.
+	style *chroma.Style
 }
 
 // New loads the named theme.
 func New(themeName string) (*Highlighter, error) {
-	syntect.FindSyntaxPlainText()
 	if themeName == DefaultTheme {
-		return &Highlighter{theme: terminalTheme(), terminal: true, markers: terminalTheme()}, nil
+		return &Highlighter{}, nil
 	}
-	themes := syntect.DefaultThemes()
-	theme, ok := themes[themeName]
+	style, ok := styles.Registry[strings.ToLower(themeName)]
 	if !ok {
-		names := slices.Sorted(maps.Keys(themes))
-		return nil, fmt.Errorf("unknown theme %s; available: terminal, %s", strconv.Quote(themeName), strings.Join(names, ", "))
+		return nil, fmt.Errorf("unknown theme %s; available: terminal, %s", strconv.Quote(themeName), strings.Join(styles.Names(), ", "))
 	}
-	return &Highlighter{theme: theme, markers: terminalTheme()}, nil
+	return &Highlighter{style: style}, nil
+}
+
+func rgb(c chroma.Colour, fallback Rgb) Rgb {
+	if !c.IsSet() {
+		return fallback
+	}
+	return Rgb{c.Red(), c.Green(), c.Blue()}
 }
 
 // Colors returns the theme's own background and text colors (RGB themes only).
 func (h *Highlighter) Colors() (background, foreground Rgb, ok bool) {
-	if h.terminal {
+	if h.style == nil {
 		return Rgb{}, Rgb{}, false
 	}
-	rgb := func(c *Rgb, fallback Rgb) Rgb {
-		if c != nil {
-			return *c
-		}
-		return fallback
-	}
-	return rgb(h.theme.Background, Rgb{30, 30, 30}), rgb(h.theme.Foreground, Rgb{220, 220, 220}), true
+	b := h.style.Get(chroma.Background)
+	return rgb(b.Background, Rgb{30, 30, 30}), rgb(b.Colour, Rgb{220, 220, 220}), true
 }
 
-func (h *Highlighter) syntaxFor(p string, lines []string) *syntect.Syntax {
-	if s := syntect.FindSyntaxByExtension(extension(p)); s != nil {
-		return s
+func (h *Highlighter) paint(t chroma.TokenType) Paint {
+	if h.style == nil {
+		return terminalPaint(t)
 	}
-	if s := syntect.FindSyntaxByExtension(fileName(p)); s != nil {
-		return s
-	}
-	if len(lines) > 0 {
-		if s := syntect.FindSyntaxByFirstLine(lines[0]); s != nil {
-			return s
-		}
-	}
-	return syntect.FindSyntaxPlainText()
+	fg := rgb(h.style.Get(chroma.Background).Colour, Rgb{220, 220, 220})
+	return Paint{Kind: PaintRgb, Rgb: rgb(h.style.Get(t).Colour, fg)}
 }
 
-func (h *Highlighter) paint(color Rgb) Paint {
-	if !h.terminal {
-		return RgbPaint(color)
+// lexerFor finds the lexer by file name, then by a `#!` line, then by the first lines.
+func lexerFor(path string, lines []string) chroma.Lexer {
+	lexer := lexers.Match(path)
+	if lexer == nil && len(lines) > 0 && strings.HasPrefix(lines[0], "#!") {
+		args := strings.Fields(lines[0][2:])
+		if len(args) > 1 && filepath.Base(args[0]) == "env" {
+			args = args[1:]
+		}
+		if len(args) > 0 {
+			name := filepath.Base(args[0])
+			if name == "node" {
+				name = "javascript"
+			}
+			lexer = cmp.Or(lexers.Get(name), lexers.Get(strings.TrimRight(name, "0123456789.")))
+		}
 	}
-	switch r := color[0]; {
-	case r == commentMarker:
-		return Comment
-	case 1 <= r && r <= 7:
-		return Ansi(r)
-	default:
-		return Plain
+	if lexer == nil {
+		lexer = lexers.Analyse(strings.Join(lines[:min(len(lines), 20)], "\n"))
 	}
+	if lexer == nil {
+		lexer = lexers.Fallback
+	}
+	return chroma.Coalesce(lexer)
+}
+
+// tokenise splits lines into chroma tokens, line by line, or false when the tokens do not
+// cover the lines' text.
+func tokenise(lexer chroma.Lexer, lines []string) ([][]chroma.Token, bool) {
+	it, err := lexer.Tokenise(nil, strings.Join(lines, "\n")+"\n")
+	if err != nil {
+		return nil, false
+	}
+	out := make([][]chroma.Token, len(lines))
+	i := 0
+	for tok := it(); tok != chroma.EOF; tok = it() {
+		for part := range strings.SplitAfterSeq(tok.Value, "\n") {
+			text := strings.TrimSuffix(part, "\n")
+			if text != "" && i < len(lines) {
+				out[i] = append(out[i], chroma.Token{Type: tok.Type, Value: text})
+			}
+			if text != part {
+				i++
+			}
+		}
+	}
+	for n, line := range lines {
+		var b strings.Builder
+		for _, tok := range out[n] {
+			b.WriteString(tok.Value)
+		}
+		if b.String() != line {
+			return nil, false
+		}
+	}
+	return out, true
 }
 
 // CommentRanges returns the byte ranges of comments in each line, for `--ignore-comments`.
-// Only the lines marked in `wanted` are parsed; each run of them starts from a fresh parse
-// state, and the other lines get no ranges. Parsing whole files is slow (seconds for a large
-// TypeScript file).
-func (h *Highlighter) CommentRanges(p string, lines []string, wanted []bool) [][]edits.Range {
+// Only the lines marked in `wanted` are parsed; each run of them is parsed on its own, and the
+// other lines get no ranges.
+func (h *Highlighter) CommentRanges(path string, lines []string, wanted []bool) [][]edits.Range {
 	all := make([][]edits.Range, len(lines))
 	if len(lines) > maxHighlightLines {
 		return all
 	}
-	s := h.syntaxFor(p, lines)
-	var state *syntect.HighlightLines
-	for index, line := range lines {
-		if index >= len(wanted) || !wanted[index] {
-			state = nil
+	lexer := lexerFor(path, lines)
+	for start := 0; start < len(lines); {
+		if start >= len(wanted) || !wanted[start] {
+			start++
 			continue
 		}
-		if state == nil {
-			var ok bool
-			if state, ok = syntect.NewHighlightLines(s, h.markers); !ok {
-				return all
-			}
+		end := start
+		for end < len(lines) && end < len(wanted) && wanted[end] {
+			end++
 		}
-		ranges := &all[index]
-		offset := 0
-		pieces, _ := state.HighlightLine(line)
-		for _, pc := range pieces {
-			end := offset + len(pc.Text)
-			if pc.Foreground[0] == commentMarker {
-				if n := len(*ranges); n > 0 && (*ranges)[n-1].End == offset {
-					(*ranges)[n-1].End = end
-				} else {
-					*ranges = append(*ranges, edits.Range{Start: offset, End: end})
+		run, ok := tokenise(lexer, lines[start:end])
+		for i, toks := range run {
+			if !ok {
+				break
+			}
+			offset := 0
+			for _, tok := range toks {
+				next := offset + len(tok.Value)
+				ranges := &all[start+i]
+				switch n := len(*ranges); {
+				case !isComment(tok.Type):
+				case n > 0 && (*ranges)[n-1].End == offset:
+					(*ranges)[n-1].End = next
+				default:
+					*ranges = append(*ranges, edits.Range{Start: offset, End: next})
 				}
+				offset = next
 			}
-			offset = end
 		}
+		start = end
 	}
 	return all
 }
 
 // Highlight colors every line of a file.
-func (h *Highlighter) Highlight(p string, lines []string) []Tokens {
-	plain := func(line string) Tokens { return Tokens{{Plain, line}} }
+func (h *Highlighter) Highlight(path string, lines []string) []Tokens {
 	out := make([]Tokens, len(lines))
 	// RIBBON_NO_SYNTAX draws code without syntax colors, so screen tests can compare the rest.
 	_, noSyntax := os.LookupEnv("RIBBON_NO_SYNTAX")
-	if len(lines) > maxHighlightLines || noSyntax {
-		for i, line := range lines {
-			out[i] = plain(line)
-		}
-		return out
+	var toks [][]chroma.Token
+	ok := false
+	if len(lines) <= maxHighlightLines && !noSyntax {
+		toks, ok = tokenise(lexerFor(path, lines), lines)
 	}
-	s := h.syntaxFor(p, lines)
-	state, ok := syntect.NewHighlightLines(s, h.theme)
 	for i, line := range lines {
 		if !ok {
-			out[i] = plain(line)
+			out[i] = Tokens{{Plain, line}}
 			continue
 		}
-		pieces, err := state.HighlightLine(line)
-		if err != nil {
-			out[i] = plain(line)
-			continue
+		for _, tok := range toks[i] {
+			out[i] = append(out[i], Token{h.paint(tok.Type), tok.Value})
 		}
-		tokens := make(Tokens, 0, len(pieces))
-		for _, pc := range pieces {
-			tokens = append(tokens, Token{h.paint(pc.Foreground), pc.Text})
+		if out[i] == nil {
+			out[i] = Tokens{}
 		}
-		out[i] = tokens
 	}
 	return out
 }
