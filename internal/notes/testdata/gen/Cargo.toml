@@ -1,0 +1,13 @@
+[package]
+name = "ribbon-io-fixtures"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+anyhow = "=1.0.105"
+libc = "=0.2.191"
+serde_json = { version = "=1.0.154", features = ["preserve_order"] }
+unicode-width = "=0.2.3"
+
+[workspace]

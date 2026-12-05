@@ -1,0 +1,131 @@
+package notes
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+
+	"github.com/dsnet/try"
+)
+
+const hunkExample = `{
+      "version": 1,
+      "summary": "Improves matching.",
+      "files": [
+        { "path": "src/search.ts", "summary": "Scores matches.",
+          "annotations": [
+            { "newRange": [15, 35], "summary": "Prefix matches rank first.", "rationale": "The top result should be the obvious one.", "author": "sonnet" },
+            { "oldRange": [3, 4], "summary": "Old loop removed." } ] } ] }`
+
+func TestReadsHunkAgentContext(t *testing.T) {
+	defer try.F(t.Fatal)
+	notes := try.E1(Parse(hunkExample, false))
+	if len(notes) != 2 {
+		t.Fatalf("notes = %d", len(notes))
+	}
+	if notes[0].Path != "src/search.ts" || notes[0].OldSide || notes[0].Range != [2]int{15, 35} {
+		t.Errorf("note 0 = %+v", notes[0])
+	}
+	if notes[0].Author != "sonnet" {
+		t.Errorf("author = %v", notes[0].Author)
+	}
+	if notes[0].Rationale != "The top result should be the obvious one." {
+		t.Errorf("rationale = %v", notes[0].Rationale)
+	}
+	if !notes[1].OldSide || notes[1].Range != [2]int{3, 4} {
+		t.Errorf("note 1 = %+v", notes[1])
+	}
+	if notes[0].IsOpen() {
+		t.Error("an agent note is open")
+	}
+	if _, err := Parse(`{"files":[{"path":"a","annotations":[{"newRange":[0,1],"summary":"x"}]}]}`, true); err == nil {
+		t.Error("line 0 was accepted")
+	}
+}
+
+func TestAddsAndRemovesNotesAndKeepsOtherFields(t *testing.T) {
+	defer try.F(t.Fatal)
+	dir := filepath.Join(os.TempDir(), fmt.Sprintf("ribbon-notes-%d", os.Getpid()))
+	os.RemoveAll(dir)
+	path := NotesFile(dir)
+	note := Note{
+		ID:       "n1",
+		Path:     "src/a.ts",
+		OldSide:  false,
+		Range:    [2]int{3, 4},
+		Anchor:   new("  return x"),
+		Summary:  "Use a constant",
+		Author:   "you",
+		Status:   "open",
+		Editable: true,
+	}
+	try.E(Add(path, &note))
+	// Claude marks it done and adds a field ribbon doesn't know.
+	data, _ := os.ReadFile(path)
+	text := strings.ReplaceAll(string(data), `"open"`, `"done", "reply": "Done.", "extra": 1`)
+	try.E(os.WriteFile(path, []byte(text), 0o644))
+	second := note
+	second.ID = "n2"
+	second.Range = [2]int{9, 9}
+	try.E(Add(path, &second))
+	read := try.E1(Load(path, true))
+	if len(read) != 2 {
+		t.Fatalf("notes = %d", len(read))
+	}
+	if read[0].Status != "done" || read[0].Reply != "Done." {
+		t.Errorf("status, reply = %v, %v", read[0].Status, read[0].Reply)
+	}
+	data, _ = os.ReadFile(path)
+	if !strings.Contains(string(data), `"extra": 1`) {
+		t.Error("the unknown field is gone")
+	}
+	if ignore, _ := os.ReadFile(filepath.Join(dir, ".ribbon/.gitignore")); string(ignore) != "*\n" {
+		t.Errorf(".gitignore = %q", ignore)
+	}
+	try.E(Remove(path, "n1"))
+	left, _ := Load(path, true)
+	var ids []string
+	for _, n := range left {
+		ids = append(ids, n.ID)
+	}
+	if !reflect.DeepEqual(ids, []string{"n2"}) {
+		t.Errorf("ids = %v", ids)
+	}
+	// A broken file is never overwritten.
+	try.E(os.WriteFile(path, []byte("{ broken"), 0o644))
+	if err := Add(path, &note); err == nil {
+		t.Error("a broken file was accepted")
+	}
+	if data, _ := os.ReadFile(path); string(data) != "{ broken" {
+		t.Errorf("file = %q", data)
+	}
+	os.RemoveAll(dir)
+}
+
+func TestPlacesNotesByTheirAnchorText(t *testing.T) {
+	defer try.F(t.Fatal)
+	lines := []string{"a", "b", "target", "c", "target"}
+	parsed := try.E1(Parse(`{"files":[{"path":"f","annotations":[{"newRange":[1,2],"summary":"s","anchor":"target"}]}]}`, true))
+	note := parsed[0]
+	// Line 2 is "b" now: the nearest "target" is line index 2.
+	if got, ok := Place(&note, lines); !ok || got != 2 {
+		t.Errorf("place = %d %v", got, ok)
+	}
+	note.Anchor = nil
+	if got, ok := Place(&note, lines); !ok || got != 1 {
+		t.Errorf("place = %d %v", got, ok)
+	}
+	note.Range = [2]int{40, 50}
+	if got, ok := Place(&note, lines); !ok || got != 4 {
+		t.Errorf("place = %d %v", got, ok)
+	}
+	if got := Wrap("one two three", 7); !reflect.DeepEqual(got, []string{"one two", "three"}) {
+		t.Errorf("wrap = %q", got)
+	}
+	if got := Wrap("abcdefghij", 4); !reflect.DeepEqual(got, []string{"abcd", "efgh", "ij"}) {
+		t.Errorf("wrap = %q", got)
+	}
+}

@@ -1,0 +1,467 @@
+// Package notes keeps notes on lines of the diff: the user's notes for Claude in
+// `.ribbon/notes.json`, and notes from an agent (`--agent-context`). Both files use Hunk's
+// agent-context format:
+//
+//	{ "version": 1, "files": [ { "path": "src/a.ts", "annotations": [
+//	    { "newRange": [12, 14], "summary": "...", "rationale": "...", "author": "claude" } ] } ] }
+//
+// Ranges are 1-based and inclusive; `oldRange` puts a note on the old side. Ribbon's own
+// notes add `id`, `status` ("open" or "done"), `reply`, and `anchor` (the text of the range's
+// last line, to find the line again after edits move it). Hunk ignores those fields.
+//
+// Findings from a code review are notes with `author` "review". Their status starts "new";
+// the person sets it to "open" (Claude fixes it, then marks it "done") or "dismissed".
+package notes
+
+import (
+	"cmp"
+	"encoding/json/jsontext"
+	"encoding/json/v2"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
+
+	"ribbon/internal/model"
+	"ribbon/internal/width"
+)
+
+// Note is one note. An empty string is a field the note does not have.
+type Note struct {
+	ID      string
+	Path    string
+	OldSide bool
+	// 1-based, inclusive: first and last line.
+	Range [2]int
+	// Anchor is nil when the note has none; the text of a blank line is "".
+	Anchor    *string
+	Summary   string
+	Rationale string
+	Author    string
+	Status    string
+	Reply     string
+	// "question" for a question to the session that wrote the code; "" for a note.
+	Kind string
+	// From the notes file, so it can be deleted. Notes from `--agent-context` can't.
+	Editable bool
+}
+
+// IsOpen is true for a note from the person that is not done yet. Claude's own notes explain
+// its changes and are never open.
+// A finding the person chose to fix is open too.
+func (n *Note) IsOpen() bool {
+	def := "open"
+	if n.IsFinding() {
+		def = "new"
+	}
+	return n.Editable && (n.isFromPerson() || n.IsFinding()) && cmp.Or(n.Status, def) == "open"
+}
+
+// IsUndecided is true for a finding from a code review (author "review") that the person has
+// not decided on: fix it, or dismiss it.
+func (n *Note) IsUndecided() bool {
+	return n.Editable && n.IsFinding() && cmp.Or(n.Status, "new") == "new"
+}
+
+// IsQuestion is true for a note of kind "question".
+func (n *Note) IsQuestion() bool { return n.Kind == "question" }
+
+// IsFinding is true for a note that a code review wrote.
+func (n *Note) IsFinding() bool { return n.Author == "review" }
+
+// State is the status to show: the one written, or "open" for the person's notes without
+// one, or "new" for a finding without one. False when there is none.
+func (n *Note) State() (string, bool) {
+	if n.IsFinding() && n.Editable {
+		return cmp.Or(n.Status, "new"), true
+	}
+	if n.Status != "" {
+		return n.Status, true
+	}
+	if n.Editable && n.isFromPerson() {
+		return "open", true
+	}
+	return "", false
+}
+
+func (n *Note) isFromPerson() bool { return cmp.Or(n.Author, "you") == "you" }
+
+// NotesFile is `.ribbon/notes.json` under `root`.
+func NotesFile(root string) string {
+	return filepath.Join(root, ".ribbon", "notes.json")
+}
+
+// WaitingFile is touched by `ribbon wait` while it waits, next to the notes file.
+func WaitingFile(notesFile string) string {
+	return filepath.Join(filepath.Dir(notesFile), "waiting")
+}
+
+// age is how long ago a file changed, or false when it is missing or changed in the future.
+func age(path string) (time.Duration, bool) {
+	info, err := os.Stat(path)
+	if err != nil {
+		return 0, false
+	}
+	elapsed := time.Since(info.ModTime())
+	if elapsed < 0 {
+		return 0, false
+	}
+	return elapsed, true
+}
+
+// ClaudeWaiting is true when a `ribbon wait` touched its file in the last few seconds.
+func ClaudeWaiting(notesFile string) bool {
+	a, ok := age(WaitingFile(notesFile))
+	return ok && a < 3*time.Second
+}
+
+// AnsweringFile is written by `ribbon wait` when it hands questions to Claude: their ids, one
+// per line. `ribbon wait` exits then, so the heartbeat stops while Claude writes the answers.
+func AnsweringFile(notesFile string) string {
+	return filepath.Join(filepath.Dir(notesFile), "answering")
+}
+
+// Answering is the ids of the questions a Claude session took in the last 10 minutes, and
+// has not necessarily answered yet.
+func Answering(notesFile string) map[string]bool {
+	path := AnsweringFile(notesFile)
+	ids := map[string]bool{}
+	if a, ok := age(path); !ok || a >= 600*time.Second {
+		return ids
+	}
+	data, _ := os.ReadFile(path)
+	text := string(data)
+	for _, line := range model.SplitLines(text) {
+		line = strings.TrimSpace(line)
+		if line != "" {
+			ids[line] = true
+		}
+	}
+	return ids
+}
+
+// document is the JSON of a notes file. Fields ribbon does not know are kept as they are.
+type document struct {
+	Version int            `json:"version,omitzero"`
+	Files   []fileNotes    `json:"files,omitzero"`
+	Other   jsontext.Value `json:",embed"`
+}
+
+type fileNotes struct {
+	Path        string         `json:"path"`
+	Annotations []annotation   `json:"annotations"`
+	Other       jsontext.Value `json:",embed"`
+}
+
+type annotation struct {
+	ID        string         `json:"id,omitzero"`
+	NewRange  *[2]int        `json:"newRange,omitzero"`
+	OldRange  *[2]int        `json:"oldRange,omitzero"`
+	Anchor    *string        `json:"anchor,omitzero"`
+	Summary   string         `json:"summary"`
+	Rationale string         `json:"rationale,omitzero"`
+	Author    string         `json:"author,omitzero"`
+	Status    string         `json:"status,omitzero"`
+	Kind      string         `json:"kind,omitzero"`
+	Reply     string         `json:"reply,omitzero"`
+	Other     jsontext.Value `json:",embed"`
+}
+
+func validRange(r *[2]int, key string) error {
+	if r != nil && (r[0] < 1 || r[0] > r[1]) {
+		return fmt.Errorf("%s must be [start, end] with 1-based line numbers", key)
+	}
+	return nil
+}
+
+func blank(s string) string {
+	if strings.TrimSpace(s) == "" {
+		return ""
+	}
+	return s
+}
+
+// Parse reads the notes in a file's text.
+func Parse(text string, editable bool) ([]Note, error) {
+	var doc document
+	if err := json.Unmarshal([]byte(text), &doc); err != nil {
+		return nil, fmt.Errorf("not valid JSON: %w", err)
+	}
+	var notes []Note
+	for _, file := range doc.Files {
+		if blank(file.Path) == "" {
+			return nil, errors.New("each file needs a path")
+		}
+		for _, a := range file.Annotations {
+			if blank(a.Summary) == "" {
+				return nil, errors.New("each annotation needs a summary")
+			}
+			if err := cmp.Or(validRange(a.NewRange, "newRange"), validRange(a.OldRange, "oldRange")); err != nil {
+				return nil, err
+			}
+			note := Note{
+				ID:        blank(a.ID),
+				Path:      file.Path,
+				Range:     [2]int{1, 1},
+				Anchor:    a.Anchor,
+				Summary:   a.Summary,
+				Rationale: blank(a.Rationale),
+				Author:    blank(a.Author),
+				Status:    blank(a.Status),
+				Reply:     blank(a.Reply),
+				Kind:      blank(a.Kind),
+				Editable:  editable,
+			}
+			// A note with both ranges sits on the new side.
+			switch {
+			case a.NewRange != nil:
+				note.Range = *a.NewRange
+			case a.OldRange != nil:
+				note.OldSide, note.Range = true, *a.OldRange
+			}
+			notes = append(notes, note)
+		}
+	}
+	return notes, nil
+}
+
+// Load reads the notes in a file. A missing file has none.
+func Load(path string, editable bool) ([]Note, error) {
+	data, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("cannot read %s: %w", path, err)
+	}
+	notes, err := Parse(string(data), editable)
+	if err != nil {
+		return nil, fmt.Errorf("cannot read notes in %s: %w", path, err)
+	}
+	return notes, nil
+}
+
+// change changes the notes file. It reads it again first, so changes another program
+// (Claude) made since are kept, and refuses to touch a file it can't read.
+func change(path string, edit func(doc *document)) error {
+	doc := document{Version: 1, Files: []fileNotes{}}
+	data, err := os.ReadFile(path)
+	switch {
+	case err == nil:
+		doc = document{}
+		if err := json.Unmarshal(data, &doc); err != nil {
+			return fmt.Errorf("%s is not a notes file; fix it or move it away: %w", path, err)
+		}
+	case !errors.Is(err, fs.ErrNotExist):
+		return fmt.Errorf("cannot read %s: %w", path, err)
+	}
+	edit(&doc)
+	return WriteJSON(path, doc)
+}
+
+// EnsureIgnored gives dir a .gitignore that ignores the whole folder, so git status and
+// --untracked don't show it.
+func EnsureIgnored(dir string) error {
+	ignore := filepath.Join(dir, ".gitignore")
+	if _, err := os.Stat(ignore); err == nil {
+		return nil
+	}
+	return os.WriteFile(ignore, []byte("*\n"), 0o666)
+}
+
+// WriteJSON writes a value as indented JSON into a file in the `.ribbon` folder. The folder
+// ignores itself, so git status and --untracked don't show it. It writes a temporary file
+// and renames it, so a reader never sees half a file.
+func WriteJSON[T any](path string, value T) error {
+	data, err := json.Marshal(value, jsontext.WithIndent("  "))
+	if err != nil {
+		return err
+	}
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o777); err != nil {
+		return err
+	}
+	if err := EnsureIgnored(dir); err != nil {
+		return err
+	}
+	temporary := path + ".tmp"
+	if err := os.WriteFile(temporary, append(data, '\n'), 0o666); err != nil {
+		return err
+	}
+	return os.Rename(temporary, path)
+}
+
+// Add writes a note to the notes file.
+func Add(path string, note *Note) error {
+	a := annotation{
+		ID:        note.ID,
+		Anchor:    note.Anchor,
+		Summary:   note.Summary,
+		Rationale: note.Rationale,
+		Author:    note.Author,
+		Status:    note.Status,
+		Kind:      note.Kind,
+	}
+	if note.OldSide {
+		a.OldRange = &note.Range
+	} else {
+		a.NewRange = &note.Range
+	}
+	return change(path, func(doc *document) {
+		for i := range doc.Files {
+			if doc.Files[i].Path == note.Path {
+				doc.Files[i].Annotations = append(doc.Files[i].Annotations, a)
+				return
+			}
+		}
+		doc.Files = append(doc.Files, fileNotes{Path: note.Path, Annotations: []annotation{a}})
+	})
+}
+
+// SetStatus sets a note's status, such as "open" or "dismissed" for a finding.
+func SetStatus(path, id, status string) error {
+	return change(path, func(doc *document) {
+		for _, file := range doc.Files {
+			for i := range file.Annotations {
+				if file.Annotations[i].ID == id {
+					file.Annotations[i].Status = status
+				}
+			}
+		}
+	})
+}
+
+// Remove deletes a note, and a file entry left with no notes.
+func Remove(path, id string) error {
+	return change(path, func(doc *document) {
+		for i := range doc.Files {
+			doc.Files[i].Annotations = slices.DeleteFunc(doc.Files[i].Annotations, func(a annotation) bool { return a.ID == id })
+		}
+		doc.Files = slices.DeleteFunc(doc.Files, func(file fileNotes) bool { return len(file.Annotations) == 0 })
+	})
+}
+
+// NewID is a new note id: the time in milliseconds, which is unique enough for one person's
+// notes.
+func NewID() string {
+	millis := max(time.Now().UnixMilli(), 0)
+	return fmt.Sprintf("n%d", millis)
+}
+
+// Place is the zero-based line a note sits under: the last line of its range, or, when that
+// line's text is no longer its anchor, the nearest line that has that text. False when there
+// are no lines.
+func Place(note *Note, lines []string) (int, bool) {
+	if len(lines) == 0 {
+		return 0, false
+	}
+	line := min(note.Range[1]-1, len(lines)-1)
+	if note.Anchor != nil && lines[line] != *note.Anchor {
+		found, best := -1, 0
+		for i, l := range lines {
+			if l != *note.Anchor {
+				continue
+			}
+			d := max(i-line, line-i)
+			// Of equal distances, the first wins.
+			if found < 0 || d < best {
+				found, best = i, d
+			}
+		}
+		if found >= 0 {
+			return found, true
+		}
+	}
+	return line, true
+}
+
+// Part is the kind of a note's row on screen.
+type Part int
+
+const (
+	Title Part = iota
+	Summary
+	Rationale
+	Reply
+)
+
+// Wrap breaks text into rows of at most `width` columns, at spaces when it can.
+func Wrap(text string, cols int) []string {
+	cols = max(cols, 4)
+	var rows []string
+	for paragraph := range strings.SplitSeq(text, "\n") {
+		var row strings.Builder
+		used := 0
+		for word := range strings.SplitSeq(paragraph, " ") {
+			wordWidth := 0
+			for _, c := range word {
+				wordWidth += width.CharOr0(c)
+			}
+			if used > 0 && used+1+wordWidth > cols {
+				rows = append(rows, row.String())
+				row.Reset()
+				used = 0
+			}
+			if used > 0 {
+				row.WriteByte(' ')
+				used++
+			}
+			for _, c := range word {
+				w := width.CharOr0(c)
+				if used+w > cols {
+					rows = append(rows, row.String())
+					row.Reset()
+					used = 0
+				}
+				row.WriteRune(c)
+				used += w
+			}
+		}
+		rows = append(rows, row.String())
+	}
+	return rows
+}
+
+// Row is one row of a note on screen.
+type Row struct {
+	Part Part
+	Text string
+}
+
+// Rows are the rows a note takes on screen, `width` columns wide.
+func Rows(note *Note, cols int) []Row {
+	title := cmp.Or(note.Author, "note")
+	if note.IsQuestion() {
+		title = "question"
+	}
+	if state, ok := note.State(); ok {
+		title += " · " + state
+	}
+	if note.Range[0] != note.Range[1] {
+		title += fmt.Sprintf(" · lines %d–%d", note.Range[0], note.Range[1])
+	}
+	rows := []Row{{Title, title}}
+	for _, r := range Wrap(note.Summary, cols) {
+		rows = append(rows, Row{Summary, r})
+	}
+	if note.Rationale != "" {
+		for _, r := range Wrap(note.Rationale, cols) {
+			rows = append(rows, Row{Rationale, r})
+		}
+	}
+	if note.Reply != "" {
+		replyRows := Wrap(note.Reply, max(cols-2, 0))
+		for i, r := range replyRows {
+			if i == 0 {
+				rows = append(rows, Row{Reply, "↳ " + r})
+			} else {
+				rows = append(rows, Row{Reply, "  " + r})
+			}
+		}
+	}
+	return rows
+}

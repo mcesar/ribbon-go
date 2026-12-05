@@ -1,0 +1,353 @@
+// Generator of the Rust fixtures (testdata/rust_cases.jsonl.gz) of the packages config,
+// coverage, define, imports, search, select, status, textarea and tour.
+//
+// Steps to regenerate:
+// 1. Make a crate with Cargo.toml.txt as its Cargo.toml, ribbon-diff's Cargo.lock, and this
+//    file as src/main.rs.
+// 2. Copy config.rs coverage.rs define.rs imports.rs search.rs select.rs status.rs
+//    textarea.rs tour.rs from ribbon-diff/src into src/, with a src/lib.rs that declares
+//    them all `pub mod`.
+// 3. Make public what the cases call: in define.rs `fn rank`, `fn is_method`, `fn parse`,
+//    `fn extent`; in config.rs `fn glob`; in textarea.rs the field `cursor`.
+// 4. Run `cargo run --release -- out`, then for each package:
+//    gzip -9 -c out/<package>.jsonl > internal/<package>/testdata/rust_cases.jsonl.gz
+//! Writes Rust results for generated inputs, as JSON lines, one file per package.
+use ribbon_cases::*;
+use serde_json::{json, Value};
+use std::io::Write;
+
+struct Rng(u64);
+impl Rng {
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0
+    }
+    fn below(&mut self, n: usize) -> usize {
+        (self.next() % n as u64) as usize
+    }
+    fn pick<'a>(&mut self, items: &[&'a str]) -> &'a str {
+        items[self.below(items.len())]
+    }
+    fn text(&mut self, items: &[&str], max: usize) -> String {
+        let n = self.below(max + 1);
+        (0..n).map(|_| self.pick(items)).collect()
+    }
+}
+
+fn write(path: &str, rows: Vec<Value>) {
+    let mut out = std::fs::File::create(path).unwrap();
+    for row in rows {
+        writeln!(out, "{}", row).unwrap();
+    }
+}
+
+fn key_text(key: &config::Key) -> String {
+    use crossterm::event::KeyCode;
+    let code = match key.0 {
+        KeyCode::Char(c) => format!("char:{}", c as u32),
+        other => format!("{other:?}"),
+    };
+    format!("{code}/{}", key.1.bits())
+}
+
+fn main() {
+    let dir = std::env::args().nth(1).unwrap();
+    let mut rng = Rng(0x9e37_79b9_7f4a_7c15);
+
+    // config
+    let mut rows = Vec::new();
+    let key_parts = ["ctrl-", "alt-", "x", "X", "space", "pagedown", "enter", "-", "é", "{", "ab", "up", "end", "home", "esc", "tab", "backspace", "漢", "nope"];
+    for _ in 0..3000 {
+        let spec = rng.text(&key_parts, 3);
+        let out = match config::parse_key(&spec) {
+            Ok(key) => json!({"ok": key_text(&key)}),
+            Err(e) => json!({"err": format!("{e:#}")}),
+        };
+        rows.push(json!({"f": "parse_key", "spec": spec, "out": out}));
+    }
+    let path_parts = ["a", "b", "src", "vendor", "/", "/", ".ts", ".test", "x", "package-lock.json", "generated", "é"];
+    let pattern_parts = ["*", "?", "a", "b", "src", "/", "vendor", ".ts", ".test", "x", "generated", "é", "**"];
+    for _ in 0..6000 {
+        let path = rng.text(&path_parts, 7);
+        let patterns: Vec<String> = (0..rng.below(3) + 1).map(|_| rng.text(&pattern_parts, 4)).collect();
+        rows.push(json!({"f": "excluded", "path": path, "patterns": patterns, "out": config::excluded(&path, &patterns)}));
+        rows.push(json!({"f": "glob", "pattern": patterns[0], "text": path, "out": config::glob(patterns[0].as_bytes(), path.as_bytes())}));
+    }
+    write(&format!("{dir}/config.jsonl"), rows);
+
+    // imports
+    let mut rows = Vec::new();
+    let line_parts = [
+        "import { a } from 'x'", "import {", "  b,", "} from 'y'", "export { d } from './d'", "export {", "export const f = {", "}", "use std::io;",
+        "use crate::{", "pub use a::b;", "pub(crate) use c;", "from a import (", ")", "import os", "x = 1", "import (", "\t\"fmt\"", "import('x')",
+        "import('x').then(f)", "from x", "  import y", "export * from \"z\"", "fn main() {}", "", "[", "]", "const e = 1", "\u{a0}use x;", "import{a}",
+    ];
+    for _ in 0..3000 {
+        let n = rng.below(10);
+        let lines: Vec<String> = (0..n).map(|_| rng.pick(&line_parts).to_owned()).collect();
+        rows.push(json!({"f": "import_lines", "lines": lines, "out": imports::import_lines(&lines)}));
+    }
+    write(&format!("{dir}/imports.jsonl"), rows);
+
+    // search
+    let mut rows = Vec::new();
+    let s_parts = ["a", "A", "b", "B", " ", "é", "É", "total", "Total", "ⓐ", "Ⓐ", "ǅ"];
+    for _ in 0..4000 {
+        let line = rng.text(&s_parts, 10);
+        let query = rng.text(&s_parts, 3);
+        let out: Vec<[usize; 2]> = search::find_all(&line, &query).into_iter().map(|r| [r.start, r.end]).collect();
+        rows.push(json!({"f": "find_all", "line": line, "query": query, "out": out}));
+    }
+    write(&format!("{dir}/search.jsonl"), rows);
+
+    // select
+    let mut rows = Vec::new();
+    let c_parts = ["a", "b", " ", "\t", "漢", "\u{301}", "\u{1b}", "é", "😀", "\u{200b}", "x"];
+    for _ in 0..5000 {
+        let line = rng.text(&c_parts, 8);
+        let from = rng.below(14);
+        let to = if rng.below(5) == 0 { usize::MAX } else { rng.below(16) };
+        let to_json = if to == usize::MAX { -1i64 } else { to as i64 };
+        rows.push(json!({"f": "slice_columns", "line": line, "from": from, "to": to_json, "out": select::slice_columns(&line, from, to), "width": select::line_width(&line)}));
+    }
+    write(&format!("{dir}/select.jsonl"), rows);
+
+    // define
+    let mut rows = Vec::new();
+    let d_parts = [
+        "getLines", "PriceRow", "type", "fn", "func", "const", "static", "async", "private", "readonly", " ", " ", " ", "(", ")", "<", ">", "{", "}", ":",
+        ",", ";", " = ", "=>", "?", "!", "*", "//", "#", "import ", "export ", "\"", "a", "$x", "é", "—", "1", "\t", "function", "(r *T) ", "macro_rules!",
+        "get", "x", ".", "[", "]",
+    ];
+    let names = ["getLines", "PriceRow", "a", "$x", "x"];
+    for _ in 0..6000 {
+        let text = rng.text(&d_parts, 9);
+        let name = rng.pick(&names);
+        rows.push(json!({"f": "rank", "text": text, "name": name, "out": define::rank(&text, name)}));
+        let trimmed = text.trim_start();
+        rows.push(json!({"f": "is_method", "text": trimmed, "name": name, "out": define::is_method(trimmed, name)}));
+        let column = rng.below(20);
+        rows.push(json!({"f": "word_at", "line": text, "column": column, "out": define::word_at(&text, column)}));
+        let found: Vec<[usize; 2]> = define::find_word(&text, name).into_iter().map(|r| [r.start, r.end]).collect();
+        rows.push(json!({"f": "find_word", "line": text, "word": name, "out": found}));
+        rows.push(json!({"f": "is_name", "word": text, "out": define::is_name(&text)}));
+    }
+    let prefixes = ["", "  ", "export ", "pub ", "pub(crate) ", "// ", "import ", "the \u{201c}", "\u{2014}", "*", "  *", "from ", "# ", "\t", "export { ", "x."];
+    let words = ["async ", "static ", "private ", "readonly ", "get ", "type ", "fn ", "func ", "const ", "let ", "macro_rules! ", "interface ", "function ", "func (r *T) ", "def ", "public ", "set ", "declare ", "class ", "var ", "override ", "abstract ", "protected ", "struct ", "*"];
+    let suffixes = [
+        "(", "()", "() {", "(a: T): R;", "(a: T", "<T>(x: T) {", "<T", "<A<B>>(x) {", " = async (a) => {", ": Fn = (a) => [];", " = 5;", "?(id: string): void;", "!()", "(a).then(x)",
+        ",", " }", ")", " {", " = 1", ": jest.fn(),", "({ a: 1,", "(a, b) {", ";", " struct {", " = function () {", "(a: (b) => c) {", "(a, b)", "s(a) {", "_x()", " ", "",
+        "() : number {", "(x) =>", " = (a)", "(a) {}", "(a))",
+    ];
+    for _ in 0..12000 {
+        let name = rng.pick(&names);
+        let mut text = rng.pick(&prefixes).to_owned();
+        for _ in 0..rng.below(3) {
+            text.push_str(rng.pick(&words));
+        }
+        text.push_str(name);
+        text.push_str(rng.pick(&suffixes));
+        if rng.below(4) == 0 {
+            text.push_str(rng.pick(&suffixes));
+        }
+        rows.push(json!({"f": "rank", "text": text, "name": name, "out": define::rank(&text, name)}));
+        let trimmed = text.trim_start();
+        rows.push(json!({"f": "is_method", "text": trimmed, "name": name, "out": define::is_method(trimmed, name)}));
+    }
+    let g_parts = ["src/a.ts", ":", "12", "+3", "HEAD", "x: y", "\n", "\r\n", "type A", "a", "-1"];
+    for _ in 0..3000 {
+        let output = rng.text(&g_parts, 10);
+        let revision = if rng.below(2) == 0 { None } else { Some("HEAD") };
+        let out: Vec<Value> = define::parse(&output, revision).into_iter().map(|(p, n, t)| json!([p, n, t])).collect();
+        rows.push(json!({"f": "parse", "output": output, "revision": revision, "out": out}));
+    }
+    let e_parts = [
+        "x", "/** A row. */", "export interface Row {", "  id: string;", "  nested: { a: 1 };", "}", "after", "type Id =", "  | string", "  | number;",
+        "type Id int", "func x() {}", "#[derive(Debug)]", "pub struct P {", "    a: u8,", "fn f(", ") -> u8", "where", "    T: X,", "{", "    a", "class A:",
+        "    x = 1", "", "    def f(self):", "        pass", "B = 2", "// note", "@decorator", "* star", "  .then(x)", "  = 3", "foo(", "  bar,", "  ]", "[",
+        "let x = [", "a ->", "b extends", "  implements C", "#", "/* c */",
+    ];
+    for _ in 0..8000 {
+        let n = rng.below(14) + 1;
+        let lines: Vec<String> = (0..n).map(|_| rng.pick(&e_parts).to_owned()).collect();
+        let index = rng.below(n);
+        rows.push(json!({"f": "extent", "lines": lines, "index": index, "out": define::extent(&lines, index)}));
+    }
+    // A long one, past MAX_LINES and MAX_COMMENT.
+    let mut long: Vec<String> = (0..15).map(|_| "// c".to_owned()).collect();
+    long.push("fn f() {".to_owned());
+    long.extend((0..100).map(|_| "  x".to_owned()));
+    rows.push(json!({"f": "extent", "index": 15, "out": define::extent(&long, 15), "lines": long}));
+    write(&format!("{dir}/define.jsonl"), rows);
+
+    // status
+    let mut rows = Vec::new();
+    let p_parts = ["main.rs", " ", "1/2", "+5", "−2", "·", "漢", "K", "keys", "▰", "", "😀"];
+    for _ in 0..4000 {
+        let n = rng.below(7);
+        let mut style_id = 1u8;
+        let mut pieces_json = Vec::new();
+        let mut pieces = Vec::new();
+        for _ in 0..n {
+            let priority = rng.below(12) as u8;
+            let right = rng.below(2) == 0;
+            let spans_n = rng.below(3);
+            let mut spans = Vec::new();
+            let mut spans_json = Vec::new();
+            for _ in 0..spans_n {
+                let text = rng.text(&p_parts, 3);
+                style_id += 1;
+                spans.push(ratatui::text::Span::styled(text.clone(), ratatui::style::Style::default().fg(ratatui::style::Color::Indexed(style_id))));
+                spans_json.push(json!([text, style_id]));
+            }
+            pieces_json.push(json!({"priority": priority, "right": right, "spans": spans_json}));
+            pieces.push(if right { status::Piece::right(priority, spans) } else { status::Piece::left(priority, spans) });
+        }
+        let width = rng.below(60);
+        let line = status::fit(pieces, width, ratatui::style::Style::default().fg(ratatui::style::Color::Indexed(1)));
+        let out: Vec<Value> = line
+            .spans
+            .iter()
+            .map(|s| {
+                let id = match s.style.fg {
+                    Some(ratatui::style::Color::Indexed(i)) => i,
+                    _ => 0,
+                };
+                json!([s.content.to_string(), id])
+            })
+            .collect();
+        rows.push(json!({"f": "fit", "pieces": pieces_json, "width": width, "out": out}));
+    }
+    let h_parts = ["copy", " ", "Y", "note", "q", "QUIT", "z", "line", "é", "\t", "the"];
+    for _ in 0..500 {
+        let filter = rng.text(&h_parts, 4);
+        let out: Vec<Value> = status::help_rows(&filter).into_iter().map(|(k, t)| json!([k, t])).collect();
+        rows.push(json!({"f": "help_rows", "filter": filter, "out": out}));
+    }
+    for _ in 0..1000 {
+        let (done, total, cells) = (rng.below(20), rng.below(20), rng.below(12));
+        let done = done.min(total);
+        rows.push(json!({"f": "bar", "done": done, "total": total, "cells": cells, "out": status::bar(done, total, cells)}));
+        let seconds = rng.next() % 20000;
+        rows.push(json!({"f": "ago", "seconds": seconds, "out": status::ago(seconds)}));
+    }
+    write(&format!("{dir}/status.jsonl"), rows);
+
+    // textarea
+    let mut rows = Vec::new();
+    let t_parts = ["a", "b", " ", "\n", "word", "漢", "é", "\t", "\r\n", "\r", "\u{1b}", "1", "_", "-", "\u{a0}", "\u{301}"];
+    let ops = ["insert", "insert_str", "backspace", "delete", "delete_word", "delete_word_forward", "word_left", "word_right", "left", "right", "home", "end", "up", "down"];
+    for _ in 0..1500 {
+        let mut area = textarea::TextArea::default();
+        let columns = rng.below(12);
+        let mut steps = Vec::new();
+        for _ in 0..rng.below(25) {
+            let op = rng.pick(&ops);
+            let arg = rng.text(&t_parts, 4);
+            match op {
+                "insert" => area.insert(arg.chars().next().unwrap_or('x')),
+                "insert_str" => area.insert_str(&arg),
+                "backspace" => area.backspace(),
+                "delete" => area.delete(),
+                "delete_word" => area.delete_word(),
+                "delete_word_forward" => area.delete_word_forward(),
+                "word_left" => area.word_left(),
+                "word_right" => area.word_right(),
+                "left" => area.left(),
+                "right" => area.right(),
+                "home" => area.home(columns),
+                "end" => area.end(columns),
+                "up" => area.vertical(columns, false),
+                "down" => area.vertical(columns, true),
+                _ => unreachable!(),
+            }
+            let rows_text: Vec<String> = area.rows(columns).into_iter().map(|r| area.row_text(r)).collect();
+            steps.push(json!({"op": op, "arg": arg, "text": area.text(), "cursor": area.cursor, "rows": area.rows(columns), "rows_text": rows_text, "place": area.cursor_place(columns), "blank": area.is_blank()}));
+        }
+        rows.push(json!({"f": "textarea", "columns": columns, "steps": steps}));
+    }
+    write(&format!("{dir}/textarea.jsonl"), rows);
+
+    // coverage
+    let mut rows = Vec::new();
+    let l_parts = ["TN:", "SF:/repo/src/a.rs", "SF:src/b.ts", "SF: ./lib/c.js ", "SF:/repo/./d.go", "DA:1,3", "DA:2,0", "DA:+4,1", "DA:x,1", "DA:5", "DA: 6 , 7 ", "DA:7,-1", "end_of_record", " end_of_record ", "LF:3", "SF:/other/src/a.rs"];
+    let queries = ["src/a.rs", "frontend/src/b.ts", "src/b.ts", "lib/c.js", "d.go", "x/d.go", "a.rs", "src/c.rs"];
+    for _ in 0..3000 {
+        let n = rng.below(10);
+        let text: String = (0..n).map(|_| format!("{}{}", rng.pick(&l_parts), if rng.below(4) == 0 { "\r\n" } else { "\n" })).collect();
+        let cov = coverage::parse(&text);
+        let mut files: Vec<(String, Vec<(usize, u64)>)> = cov.files.iter().map(|(k, v)| {
+            let mut lines: Vec<(usize, u64)> = v.iter().map(|(a, b)| (*a, *b)).collect();
+            lines.sort();
+            (k.clone(), lines)
+        }).collect();
+        files.sort();
+        let query = rng.pick(&queries);
+        let top = std::path::Path::new("/repo");
+        // Skip ties, which a HashMap orders at random.
+        let relative = |name: &str| name.strip_prefix("/repo").map_or(name, |n| n.trim_start_matches('/')).trim_start_matches("./").to_owned();
+        let matching: Vec<usize> = cov.files.keys().filter(|name| { let name = relative(name); name == query || query.ends_with(&format!("/{name}")) || name.ends_with(&format!("/{query}")) }).map(|n| n.len()).collect();
+        let longest = matching.iter().max().copied();
+        if matching.iter().filter(|&&l| Some(l) == longest).count() > 1 {
+            continue;
+        }
+        let found = cov.for_path(query, top).map(|lines| {
+            let mut lines: Vec<(usize, u64)> = lines.iter().map(|(a, b)| (*a, *b)).collect();
+            lines.sort();
+            lines
+        });
+        rows.push(json!({"f": "coverage", "text": text, "files": files, "query": query, "out": found}));
+    }
+    write(&format!("{dir}/coverage.jsonl"), rows);
+
+    // tour
+    let mut rows = Vec::new();
+    let j_parts = [
+        "{", "}", "[", "]", ",", ":", "\"title\"", "\"T\"", "\"stops\"", "\"path\"", "\"a.rs\"", "\"newRange\"", "\"oldRange\"", "\"text\"", "\" Start. \"",
+        "1", "3", "0", "5", "-1", "2.0", "1e0", "null", "true", " ", "18446744073709551616",
+    ];
+    let templates = [
+        r#"{"title":"T","stops":[{"path":"a.rs","newRange":[3,5],"text":" Start. "},{"path":"b.rs","oldRange":[1,1],"text":"Gone."}]}"#,
+        r#"{"stops":[]}"#,
+        r#"{"stops":[{"path":"a.rs","newRange":[5,3],"oldRange":[2,2]}]}"#,
+        r#"{"stops":[{"path":"a.rs","newRange":[0,3]}]}"#,
+        r#"{"stops":[{"path":1,"newRange":[1,3]}]}"#,
+        r#"{"stops":{}}"#,
+        r#"[]"#,
+        r#"{"title":5,"stops":[{"path":"a.rs","newRange":[1,3,9],"text":7}]}"#,
+        r#"{"stops":[{"path":"a.rs","newRange":[1.0,3]}]}"#,
+        r#"{"stops":[{"path":"a.rs","newRange":[1]},{"path":"b"}]}"#,
+        r#"{"stops":[{"path":"a.rs","newRange":[1,2]}]} x"#,
+        r#"{"stops":[{"path":"a.rs","newRange":[1,2]}]}  "#,
+        r#"{"title":"a","title":"b","stops":[]}"#,
+        r#"{"stops":[{"path":"a.rs","newRange":[1,18446744073709551615]}]}"#,
+    ];
+    for template in templates {
+        rows.push(tour_row(template));
+    }
+    for _ in 0..3000 {
+        let text = if rng.below(2) == 0 {
+            let t = rng.pick(&templates);
+            let at = rng.below(t.len() + 1);
+            let at = (0..=at).rev().find(|&i| t.is_char_boundary(i)).unwrap();
+            format!("{}{}{}", &t[..at], rng.pick(&j_parts), &t[at..])
+        } else {
+            rng.text(&j_parts, 12)
+        };
+        rows.push(tour_row(&text));
+    }
+    write(&format!("{dir}/tour.jsonl"), rows);
+}
+
+fn tour_row(text: &str) -> Value {
+    let out = match tour::parse(text) {
+        Ok(tour) => json!({"title": tour.title, "stops": tour.stops.iter().map(|s| json!([s.path, s.old_side, [s.range.0, s.range.1], s.text])).collect::<Vec<_>>()}),
+        Err(e) => {
+            let message = format!("{e:#}");
+            if message.starts_with("not valid JSON") { json!({"err": "not valid JSON"}) } else { json!({"err": message}) }
+        }
+    };
+    json!({"f": "tour", "text": text, "out": out})
+}
