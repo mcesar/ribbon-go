@@ -5,11 +5,8 @@ package ribbons
 import (
 	"encoding/base64"
 	"fmt"
-	"image"
 	"image/color"
 	"strings"
-
-	"golang.org/x/image/vector"
 
 	"ribbon/internal/highlight"
 	"ribbon/internal/model"
@@ -43,7 +40,7 @@ var risky = highlight.Rgb{255, 165, 0}
 
 // ribbonPaint is the fill or edge paint for one block: red for a deletion, green for an
 // insertion, and a red-to-green fade for an edit, like the old side flowing into the new.
-func ribbonPaint(kind model.BlockKind, colors *RibbonColors, width float32, alpha uint8, quiet bool) image.Image {
+func ribbonPaint(kind model.BlockKind, colors *RibbonColors, width float32, alpha uint8, quiet bool) gradient {
 	// Faint ribbons mix halfway into the background; with no known background, they only get
 	// more transparent.
 	paint := func(c highlight.Rgb) color.NRGBA {
@@ -59,9 +56,9 @@ func ribbonPaint(kind model.BlockKind, colors *RibbonColors, width float32, alph
 	}
 	switch kind {
 	case model.Insert:
-		return image.NewUniform(paint(colors.Insert))
+		return solid(paint(colors.Insert))
 	case model.Delete:
-		return image.NewUniform(paint(colors.Delete))
+		return solid(paint(colors.Delete))
 	}
 	return gradient{from: paint(colors.Delete), to: paint(colors.Insert), start: 0.15 * width, end: 0.85 * width}
 }
@@ -108,7 +105,7 @@ func Rasterize(blocks []model.Block, emphasis []Emphasis, view View, colors *Rib
 		}
 		mid := width / 2
 
-		canvas.draw(ribbonPaint(block.Kind(), colors, width, 95, quiet), func(z *vector.Rasterizer) {
+		canvas.draw(ribbonPaint(block.Kind(), colors, width, 95, quiet), min(l0, r0), max(l1, r1), func(z pen) {
 			z.MoveTo(0, l0)
 			z.CubeTo(mid, l0, mid, r0, width, r0)
 			z.LineTo(width, r1)
@@ -120,11 +117,11 @@ func Rasterize(blocks []model.Block, emphasis []Emphasis, view View, colors *Rib
 		w := edgeWidth
 		edge := ribbonPaint(block.Kind(), colors, width, 200, quiet)
 		if e == Risky {
-			edge = image.NewUniform(color.NRGBA{risky[0], risky[1], risky[2], 255})
+			edge = solid(color.NRGBA{risky[0], risky[1], risky[2], 255})
 			w = max(edgeWidth*3, 2)
 		}
 		inset := edgeWidth / 2
-		canvas.draw(edge, func(z *vector.Rasterizer) {
+		canvas.draw(edge, min(l0, r0)-w, max(l1, r1)+w, func(z pen) {
 			stroke(z, cubic{0, l0 + inset, mid, l0 + inset, mid, r0 + inset, width, r0 + inset}, w)
 			stroke(z, cubic{0, l1 - inset, mid, l1 - inset, mid, r1 - inset, width, r1 - inset}, w)
 		})

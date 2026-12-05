@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/alecthomas/chroma/v2"
 	"github.com/alecthomas/chroma/v2/lexers"
@@ -63,7 +64,28 @@ type Token struct {
 // Tokens are the colored pieces of one line, in order, covering the line's original text.
 type Tokens []Token
 
-const maxHighlightLines = 30_000
+// Files past these sizes are drawn without syntax colors, as bat does: the lexers backtrack,
+// and data files such as minified JSON or fixtures would keep the CPU busy for seconds.
+const (
+	maxHighlightLines = 30_000
+	maxHighlightBytes = 1 << 20
+	maxLineBytes      = 4096
+)
+
+// tooBig is true for a file too large to color.
+func tooBig(lines []string) bool {
+	if len(lines) > maxHighlightLines {
+		return true
+	}
+	total := 0
+	for _, line := range lines {
+		if len(line) > maxLineBytes {
+			return true
+		}
+		total += len(line)
+	}
+	return total > maxHighlightBytes
+}
 
 // DefaultTheme is the theme that uses the terminal's palette.
 const DefaultTheme = "terminal"
@@ -141,8 +163,26 @@ func (h *Highlighter) paint(t chroma.TokenType) Paint {
 }
 
 // lexerFor finds the lexer by file name, then by a `#!` line, then by the first lines.
+// chroma tries every lexer's file name patterns, so each name is looked up once: both sides
+// of a file share it.
+var (
+	matchedMu sync.Mutex
+	matched   = map[string]chroma.Lexer{}
+)
+
+func matchName(path string) chroma.Lexer {
+	matchedMu.Lock()
+	defer matchedMu.Unlock()
+	lexer, ok := matched[path]
+	if !ok {
+		lexer = lexers.Match(path)
+		matched[path] = lexer
+	}
+	return lexer
+}
+
 func lexerFor(path string, lines []string) chroma.Lexer {
-	lexer := lexers.Match(path)
+	lexer := matchName(path)
 	if lexer == nil && len(lines) > 0 && strings.HasPrefix(lines[0], "#!") {
 		args := strings.Fields(lines[0][2:])
 		if len(args) > 1 && filepath.Base(args[0]) == "env" {
@@ -202,7 +242,7 @@ func tokenise(lexer chroma.Lexer, lines []string) ([][]chroma.Token, bool) {
 // other lines get no ranges.
 func (h *Highlighter) CommentRanges(path string, lines []string, wanted []bool) [][]edits.Range {
 	all := make([][]edits.Range, len(lines))
-	if len(lines) > maxHighlightLines {
+	if tooBig(lines) {
 		return all
 	}
 	lexer := lexerFor(path, lines)
@@ -246,7 +286,7 @@ func (h *Highlighter) Highlight(path string, lines []string) []Tokens {
 	_, noSyntax := os.LookupEnv("RIBBON_NO_SYNTAX")
 	var toks [][]chroma.Token
 	ok := false
-	if len(lines) <= maxHighlightLines && !noSyntax {
+	if !tooBig(lines) && !noSyntax {
 		toks, ok = tokenise(lexerFor(path, lines), lines)
 	}
 	for i, line := range lines {
