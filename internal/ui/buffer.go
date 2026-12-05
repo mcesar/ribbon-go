@@ -1,109 +1,87 @@
 package ui
 
 import (
+	"image/color"
 	"strings"
 	"unicode"
 
-	"github.com/clipperhouse/uax29/v2/graphemes"
-
+	uv "github.com/charmbracelet/ultraviolet"
+	"github.com/charmbracelet/x/ansi"
 	"github.com/clipperhouse/displaywidth"
+	"github.com/clipperhouse/uax29/v2/graphemes"
 )
 
-// This file holds the screen model, after ratatui-core 0.1.2: colors, styles, cells, the cell
-// buffer, and styled spans and lines.
+// This file holds the screen model: ultraviolet cells, styles that patch them as ratatui's
+// do (a style sets only the colors and attributes it names), and styled spans and lines.
 
-// ColorKind tells which kind of Color a value is.
-type ColorKind uint8
+// Color is a terminal color.
+type Color = color.Color
 
-const (
-	ColorReset ColorKind = iota
-	ColorBlack
-	ColorRed
-	ColorGreen
-	ColorYellow
-	ColorBlue
-	ColorMagenta
-	ColorCyan
-	ColorGray
-	ColorDarkGray
-	ColorLightRed
-	ColorLightGreen
-	ColorLightYellow
-	ColorLightBlue
-	ColorLightMagenta
-	ColorLightCyan
-	ColorWhite
-	ColorIndexed
-	ColorRgb
+// The named colors are palette indexes, as ratatui writes them.
+var (
+	Black    Color = ansi.IndexedColor(0)
+	Red      Color = ansi.IndexedColor(1)
+	Green    Color = ansi.IndexedColor(2)
+	Yellow   Color = ansi.IndexedColor(3)
+	Blue     Color = ansi.IndexedColor(4)
+	Magenta  Color = ansi.IndexedColor(5)
+	Cyan     Color = ansi.IndexedColor(6)
+	DarkGray Color = ansi.IndexedColor(8)
 )
 
-// Color is a terminal color. Index holds the ColorIndexed value; R, G, B the ColorRgb one. Colors
-// compare with ==.
-type Color struct {
-	Kind    ColorKind
-	Index   uint8
-	R, G, B uint8
+// Reset is the terminal's default color. In a style it differs from nil, which keeps the
+// cell's color.
+var Reset Color = defaultColor{}
+
+type defaultColor struct{}
+
+func (defaultColor) RGBA() (r, g, b, a uint32) { return 0, 0, 0, 0 }
+
+// cellColor is a style color as a cell holds it: nil for the default.
+func cellColor(c Color) Color {
+	if c == Reset {
+		return nil
+	}
+	return c
 }
 
-var (
-	Reset    = Color{Kind: ColorReset}
-	Black    = Color{Kind: ColorBlack}
-	Red      = Color{Kind: ColorRed}
-	Green    = Color{Kind: ColorGreen}
-	Yellow   = Color{Kind: ColorYellow}
-	Blue     = Color{Kind: ColorBlue}
-	Magenta  = Color{Kind: ColorMagenta}
-	Cyan     = Color{Kind: ColorCyan}
-	DarkGray = Color{Kind: ColorDarkGray}
-)
-
 // Indexed returns a color of the 256-color palette.
-func Indexed(i uint8) Color { return Color{Kind: ColorIndexed, Index: i} }
+func Indexed(i uint8) Color { return ansi.IndexedColor(i) }
 
 // RgbColor returns a 24-bit color.
-func RgbColor(r, g, b uint8) Color { return Color{Kind: ColorRgb, R: r, G: g, B: b} }
+func RgbColor(r, g, b uint8) Color { return color.RGBA{r, g, b, 0xff} }
 
-// Modifier is a bit set of text attributes.
-type Modifier uint16
-
+// Text attributes, as ultraviolet's bits.
 const (
-	Bold        Modifier = 0b0000_0000_0001
-	Dim         Modifier = 0b0000_0000_0010
-	Italic      Modifier = 0b0000_0000_0100
-	Underlined  Modifier = 0b0000_0000_1000
-	SlowBlink   Modifier = 0b0000_0001_0000
-	RapidBlink  Modifier = 0b0000_0010_0000
-	Reversed    Modifier = 0b0000_0100_0000
-	Hidden      Modifier = 0b0000_1000_0000
-	CrossedOut  Modifier = 0b0001_0000_0000
-	allModifier Modifier = 0b0001_1111_1111
+	Bold     = uv.AttrBold
+	Italic   = uv.AttrItalic
+	Reversed = uv.AttrReverse
 )
 
-// Style is optional colors, and the modifiers it adds and removes. A nil color leaves the
+// Style is optional colors, and the attributes it adds and removes. A nil color leaves the
 // cell's color as it is.
 type Style struct {
-	Fg, Bg, Underline *Color
-	AddModifier       Modifier
-	SubModifier       Modifier
+	Fg, Bg   Color
+	add, sub uint8
 }
 
 // WithFg returns s with the text color c.
-func (s Style) WithFg(c Color) Style { s.Fg = &c; return s }
+func (s Style) WithFg(c Color) Style { s.Fg = c; return s }
 
 // WithBg returns s with the background color c.
-func (s Style) WithBg(c Color) Style { s.Bg = &c; return s }
+func (s Style) WithBg(c Color) Style { s.Bg = c; return s }
 
-// Add returns s that adds m.
-func (s Style) Add(m Modifier) Style {
-	s.SubModifier &^= m
-	s.AddModifier |= m
+// Add returns s that adds the attributes a.
+func (s Style) Add(a uint8) Style {
+	s.sub &^= a
+	s.add |= a
 	return s
 }
 
-// Remove returns s that removes m.
-func (s Style) Remove(m Modifier) Style {
-	s.AddModifier &^= m
-	s.SubModifier |= m
+// Remove returns s that removes the attributes a.
+func (s Style) Remove(a uint8) Style {
+	s.add &^= a
+	s.sub |= a
 	return s
 }
 
@@ -115,14 +93,24 @@ func (s Style) Patch(other Style) Style {
 	if other.Bg != nil {
 		s.Bg = other.Bg
 	}
-	if other.Underline != nil {
-		s.Underline = other.Underline
+	return s.Remove(other.sub).Add(other.add)
+}
+
+// apply puts the style on a cell: its set colors, and its attributes added and removed.
+func (s Style) apply(c *uv.Cell) {
+	if s.Fg != nil {
+		c.Style.Fg = cellColor(s.Fg)
 	}
-	s.AddModifier &^= other.SubModifier
-	s.AddModifier |= other.AddModifier
-	s.SubModifier &^= other.AddModifier
-	s.SubModifier |= other.SubModifier
-	return s
+	if s.Bg != nil {
+		c.Style.Bg = cellColor(s.Bg)
+	}
+	c.Style.Attrs = c.Style.Attrs&^s.sub | s.add
+}
+
+// put writes a symbol in the style on a cell.
+func put(c *uv.Cell, symbol string, s Style) {
+	c.Content, c.Width = symbol, cellWidth(symbol)
+	s.apply(c)
 }
 
 // Rect is a rectangle of cells.
@@ -172,58 +160,6 @@ func satAdd16(a, b uint16) uint16 {
 
 func satSub16(a, b uint16) uint16 { return max(a, b) - b }
 
-// Cell is one cell of the buffer. A cell with no symbol shows " ".
-type Cell struct {
-	symbol    string
-	hasSymbol bool
-	Fg, Bg    Color
-	Underline Color
-	Modifier  Modifier
-}
-
-// Symbol is the text the cell shows.
-func (c *Cell) Symbol() string {
-	if !c.hasSymbol {
-		return " "
-	}
-	return c.symbol
-}
-
-// SetSymbol replaces the cell's text.
-func (c *Cell) SetSymbol(s string) *Cell {
-	c.symbol = s
-	c.hasSymbol = true
-	return c
-}
-
-// SetChar replaces the cell's text with one character.
-func (c *Cell) SetChar(r rune) *Cell { return c.SetSymbol(string(r)) }
-
-// SetFg sets the text color.
-func (c *Cell) SetFg(color Color) *Cell { c.Fg = color; return c }
-
-// SetBg sets the background color.
-func (c *Cell) SetBg(color Color) *Cell { c.Bg = color; return c }
-
-// SetStyle applies a style: its set colors, and its modifiers added and removed.
-func (c *Cell) SetStyle(s Style) *Cell {
-	if s.Fg != nil {
-		c.Fg = *s.Fg
-	}
-	if s.Bg != nil {
-		c.Bg = *s.Bg
-	}
-	if s.Underline != nil {
-		c.Underline = *s.Underline
-	}
-	c.Modifier |= s.AddModifier
-	c.Modifier &^= s.SubModifier
-	return c
-}
-
-// Reset makes the cell empty.
-func (c *Cell) Reset() { *c = Cell{} }
-
 // cellWidth is the columns a symbol fills.
 func cellWidth(s string) int {
 	if len(s) == 1 {
@@ -236,12 +172,14 @@ func cellWidth(s string) int {
 // Buffer is the cells of an area, row by row.
 type Buffer struct {
 	Area    Rect
-	Content []Cell
+	Content []uv.Cell
 }
 
 // NewBuffer returns a buffer of empty cells.
 func NewBuffer(area Rect) *Buffer {
-	return &Buffer{Area: area, Content: make([]Cell, area.Area())}
+	b := &Buffer{}
+	b.Resize(area)
+	return b
 }
 
 func (b *Buffer) indexOf(x, y uint16) (int, bool) {
@@ -252,7 +190,7 @@ func (b *Buffer) indexOf(x, y uint16) (int, bool) {
 }
 
 // Cell returns the cell at (x, y), or nil outside the buffer.
-func (b *Buffer) Cell(x, y uint16) *Cell {
+func (b *Buffer) Cell(x, y uint16) *uv.Cell {
 	i, ok := b.indexOf(x, y)
 	if !ok {
 		return nil
@@ -261,7 +199,7 @@ func (b *Buffer) Cell(x, y uint16) *Cell {
 }
 
 // At returns the cell at (x, y). It panics outside the buffer.
-func (b *Buffer) At(x, y uint16) *Cell {
+func (b *Buffer) At(x, y uint16) *uv.Cell {
 	i, ok := b.indexOf(x, y)
 	if !ok {
 		panic("index outside of buffer")
@@ -304,11 +242,11 @@ func (b *Buffer) SetStringn(x, y uint16, s string, maxWidth int, style Style) (u
 			break
 		}
 		remaining -= uint16(w)
-		b.At(x, y).SetSymbol(symbol).SetStyle(style)
+		put(b.At(x, y), symbol, style)
 		next := int(x) + w
 		x++
 		for int(x) < next {
-			b.At(x, y).Reset()
+			*b.At(x, y) = uv.EmptyCell
 			x++
 		}
 	}
@@ -335,25 +273,23 @@ func (b *Buffer) SetStyle(area Rect, style Style) {
 	area = b.Area.Intersection(area)
 	for y := area.Y; y < area.Bottom(); y++ {
 		for x := area.X; x < area.Right(); x++ {
-			b.At(x, y).SetStyle(style)
+			style.apply(b.At(x, y))
 		}
 	}
 }
 
-// Resize gives the buffer a new area. Cells past the old content are empty.
+// Resize gives the buffer a new area of empty cells.
 func (b *Buffer) Resize(area Rect) {
-	n := area.Area()
-	if len(b.Content) > n {
-		b.Content = b.Content[:n]
-	} else {
-		b.Content = append(b.Content, make([]Cell, n-len(b.Content))...)
-	}
+	b.Content = make([]uv.Cell, area.Area())
 	b.Area = area
+	b.Reset()
 }
 
 // Reset empties every cell.
 func (b *Buffer) Reset() {
-	clear(b.Content)
+	for i := range b.Content {
+		b.Content[i] = uv.EmptyCell
+	}
 }
 
 // Span is text in one style.

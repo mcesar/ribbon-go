@@ -116,10 +116,10 @@ func drawNoteEditor(buf *Buffer, area Rect, app *App, draft *Draft) {
 	// The cursor: the cell under it reversed.
 	cx, cy := x+uint16(min(cursorColumn, columns)), editor.Y+1+uint16(cursorRow-first)
 	if cell := buf.Cell(cx, cy); cell != nil {
-		if strings.TrimSpace(cell.Symbol()) == "" {
-			cell.SetSymbol(" ")
+		if strings.TrimSpace(cell.Content) == "" {
+			cell.Content, cell.Width = " ", 1
 		}
-		cell.Modifier |= Reversed
+		cell.Style.Attrs |= Reversed
 	}
 }
 
@@ -135,17 +135,17 @@ func renderBorderedBlock(buf *Buffer, area Rect, borderStyle Style, top, bottom 
 	lower := satSub16(area.Bottom(), 1)
 	// The sides are not inset: the corners go on top.
 	for y := upper; y <= lower; y++ {
-		buf.At(left, y).SetSymbol("│").SetStyle(borderStyle)
-		buf.At(right, y).SetSymbol("│").SetStyle(borderStyle)
+		put(buf.At(left, y), "│", borderStyle)
+		put(buf.At(right, y), "│", borderStyle)
 	}
 	for x := left; x <= right; x++ {
-		buf.At(x, upper).SetSymbol("─").SetStyle(borderStyle)
-		buf.At(x, lower).SetSymbol("─").SetStyle(borderStyle)
+		put(buf.At(x, upper), "─", borderStyle)
+		put(buf.At(x, lower), "─", borderStyle)
 	}
-	buf.At(right, lower).SetSymbol("┘").SetStyle(borderStyle)
-	buf.At(right, upper).SetSymbol("┐").SetStyle(borderStyle)
-	buf.At(left, lower).SetSymbol("└").SetStyle(borderStyle)
-	buf.At(left, upper).SetSymbol("┌").SetStyle(borderStyle)
+	put(buf.At(right, lower), "┘", borderStyle)
+	put(buf.At(right, upper), "┐", borderStyle)
+	put(buf.At(left, lower), "└", borderStyle)
+	put(buf.At(left, upper), "┌", borderStyle)
 	for i, title := range []Line{top, bottom} {
 		// The titles go on one row inside the left and right borders.
 		titles := Rect{X: satAdd16(area.X, 1), Y: upper, Width: satSub16(area.Width, 2), Height: 1}
@@ -219,27 +219,25 @@ func renderSpan(buf *Buffer, area Rect, span Span) {
 		}
 		switch {
 		case i == 0:
-			buf.At(x, y).SetSymbol(symbol).SetStyle(span.Style)
+			put(buf.At(x, y), symbol, span.Style)
 		case x == area.X:
-			appendSymbol(buf.At(x, y), symbol).SetStyle(span.Style)
+			appendSymbol(buf.At(x, y), symbol, span.Style)
 		case w == 0:
-			appendSymbol(buf.At(x-1, y), symbol).SetStyle(span.Style)
+			appendSymbol(buf.At(x-1, y), symbol, span.Style)
 		default:
-			buf.At(x, y).SetSymbol(symbol).SetStyle(span.Style)
+			put(buf.At(x, y), symbol, span.Style)
 		}
 		for hidden := x + 1; hidden < next; hidden++ {
-			buf.At(hidden, y).Reset()
+			*buf.At(hidden, y) = uv.EmptyCell
 		}
 		x = next
 		i++
 	}
 }
 
-// appendSymbol adds s to the cell's text.
-func appendSymbol(c *Cell, s string) *Cell {
-	c.symbol += s
-	c.hasSymbol = true
-	return c
+// appendSymbol adds s to the cell's text, in style.
+func appendSymbol(c *uv.Cell, s string, style Style) {
+	put(c, c.Content+s, style)
 }
 
 // loadNotes reads both notes files. A file that can't be read keeps the notes on screen and

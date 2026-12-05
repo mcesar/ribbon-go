@@ -1,7 +1,10 @@
 package ui
 
 import (
+	"cmp"
 	"fmt"
+	uv "github.com/charmbracelet/ultraviolet"
+	"image/color"
 	"slices"
 	"strconv"
 	"strings"
@@ -35,7 +38,7 @@ func codeArea(area Rect, numberWidth uint16, numbersRight bool) (uint16, uint16)
 
 // paintColumns changes the cells of text columns from..to of a line drawn at codeX, after
 // sideways scroll.
-func paintColumns(buf *Buffer, codeX, codeWidth, y uint16, hscroll, from, to int, paint func(*Cell)) {
+func paintColumns(buf *Buffer, codeX, codeWidth, y uint16, hscroll, from, to int, paint func(*uv.Cell)) {
 	from = max(from-hscroll, 0)
 	to = min(max(to-hscroll, 0), int(codeWidth))
 	for x := from; x < to; x++ {
@@ -215,10 +218,10 @@ func drawLineRow(buf *Buffer, rowArea Rect, at int, r Row, app *App, paneOldSide
 	spans := skipColumns(styledTokens(lineTokens, words, rowStyle, change, theme), skip)
 	buf.SetLine(codeX, y, LineFrom(spans...), codeWidth)
 	line := lines[index]
-	paint := func(from, to int, paint func(*Cell)) {
+	paint := func(from, to int, paint func(*uv.Cell)) {
 		paintColumns(buf, codeX, codeWidth, y, skip, from, to, paint)
 	}
-	paintBytes := func(b edits.Range, p func(*Cell)) {
+	paintBytes := func(b edits.Range, p func(*uv.Cell)) {
 		paint(selection.LineWidth(line[:b.Start]), selection.LineWidth(line[:b.End]), p)
 	}
 	if found := app.search; found != nil {
@@ -233,28 +236,29 @@ func drawLineRow(buf *Buffer, rowArea Rect, at int, r Row, app *App, paneOldSide
 			if isCurrent {
 				bg = Indexed(208)
 			}
-			paintBytes(bytes, func(cell *Cell) { cell.SetBg(bg).SetFg(Black) })
+			paintBytes(bytes, func(cell *uv.Cell) { cell.Style.Bg, cell.Style.Fg = bg, Black })
 		}
 	}
 	if app.word != nil {
 		for _, bytes := range define.FindWord(line, app.word.word) {
 			// A soft tint over what is under it, so the change colors still show.
-			paintBytes(bytes, func(cell *Cell) {
+			paintBytes(bytes, func(cell *uv.Cell) {
 				if theme.selection != nil {
-					cell.SetBg(rgb(mix(clickedColor, underColor(cell, theme), clickedTint)))
+					cell.Style.Bg = rgb(mix(clickedColor, underColor(cell, theme), clickedTint))
 				} else {
-					cell.Modifier |= Underlined | Bold
+					cell.Style.Underline = uv.UnderlineSingle
+					cell.Style.Attrs |= Bold
 				}
 			})
 		}
 	}
 	if from, to, ok := app.selectedColumns(paneOldSide, at); ok {
 		// Selected text is lightened (or reversed), up to the end of the line.
-		paint(from, min(to, selection.LineWidth(line)), func(cell *Cell) {
+		paint(from, min(to, selection.LineWidth(line)), func(cell *uv.Cell) {
 			if theme.selection != nil {
-				cell.SetBg(rgb(mix(theme.selection.foreground, underColor(cell, theme), selectionTint)))
+				cell.Style.Bg = rgb(mix(theme.selection.foreground, underColor(cell, theme), selectionTint))
 			} else {
-				cell.Modifier |= Reversed
+				cell.Style.Attrs |= Reversed
 			}
 		})
 	}
@@ -433,9 +437,9 @@ func styledTokens(tokens highlight.Tokens, changed []edits.Range, row Style, cha
 }
 
 // underColor is the RGB color under a tint: the cell's background, or the selection's.
-func underColor(cell *Cell, theme *Theme) highlight.Rgb {
-	if cell.Bg.Kind == ColorRgb {
-		return highlight.Rgb{cell.Bg.R, cell.Bg.G, cell.Bg.B}
+func underColor(cell *uv.Cell, theme *Theme) highlight.Rgb {
+	if c, ok := cell.Style.Bg.(color.RGBA); ok {
+		return highlight.Rgb{c.R, c.G, c.B}
 	}
 	return theme.selection.background
 }
@@ -448,10 +452,7 @@ func drawRibbons(buf *Buffer, area Rect, blocks []model.Block, emphasis []ribbon
 	if graphics == Kitty {
 		return
 	}
-	background := Reset
-	if base.Bg != nil {
-		background = *base.Bg
-	}
+	background := cmp.Or(base.Bg, Reset)
 	color := func(c *highlight.Rgb) Color {
 		if c == nil {
 			return background
@@ -465,8 +466,7 @@ func drawRibbons(buf *Buffer, area Rect, blocks []model.Block, emphasis []ribbon
 				continue
 			}
 			if cell := buf.Cell(area.X+uint16(col), area.Y+uint16(row)); cell != nil {
-				cell.SetChar('▀')
-				cell.SetStyle(Style{}.WithFg(color(half.Top)).WithBg(color(half.Bottom)))
+				put(cell, "▀", Style{}.WithFg(color(half.Top)).WithBg(color(half.Bottom)))
 			}
 		}
 	}
@@ -487,8 +487,7 @@ func clearArea(buf *Buffer, area Rect, style Style) {
 	for y := area.Y; y < area.Y+area.Height; y++ {
 		for x := area.X; x < area.X+area.Width; x++ {
 			if cell := buf.Cell(x, y); cell != nil {
-				cell.SetChar(' ')
-				cell.SetStyle(style)
+				put(cell, " ", style)
 			}
 		}
 	}
@@ -568,7 +567,7 @@ type statusSpan = status.Span[Style]
 // this spot.
 func (a *App) statusPieces(file int, style Style) []piece {
 	theme := a.theme
-	strong := style.WithFg(*theme.base().Fg).Add(Bold)
+	strong := style.WithFg(theme.base().Fg).Add(Bold)
 	orange := style.WithFg(Indexed(214))
 	green := style.WithFg(theme.changeColor(false))
 	red := style.WithFg(theme.changeColor(true))

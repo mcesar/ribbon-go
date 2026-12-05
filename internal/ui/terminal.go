@@ -1,189 +1,199 @@
 package ui
 
 import (
-	"bufio"
-	"context"
-	"fmt"
-	"image/color"
+	"io"
 	"os"
-	"os/signal"
-	"strings"
 	"sync"
-	"syscall"
+	"sync/atomic"
 
 	"github.com/charmbracelet/colorprofile"
 	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/charmbracelet/x/ansi"
+	"golang.org/x/sys/unix"
 	"golang.org/x/term"
 )
 
 // This file drives the terminal with ultraviolet: raw mode, input events, and drawing each
 // frame as the changes from the last one.
 
-// out is the one buffered writer for everything written to the terminal, so frames, images
-// and mode changes keep their order. Flush it before waiting for input.
-var out = bufio.NewWriterSize(os.Stdout, 1<<16)
-
-// writeOut queues text for the terminal.
-func writeOut(s string) { _, _ = out.WriteString(s) }
-
-// flushOut writes the queued text.
-func flushOut() error { return out.Flush() }
-
-// executeOut queues text, then flushes.
-func executeOut(s string) error {
-	writeOut(s)
-	return flushOut()
-}
-
-const (
-	enterAlternateScreen = "\x1b[?1049h"
-	leaveAlternateScreen = "\x1b[?1049l"
-	hideCursor           = "\x1b[?25l"
-	showCursor           = "\x1b[?25h"
-	clearAll             = "\x1b[2J"
-)
-
-// console is the terminal: stdin when it is one, else /dev/tty.
-var console = sync.OnceValues(func() (uv.Console, error) {
-	if term.IsTerminal(int(os.Stdin.Fd())) {
-		return uv.DefaultConsole(), nil
+// tty is the terminal: stdin when it is one, else /dev/tty.
+var tty = sync.OnceValues(func() (*uv.Terminal, error) {
+	in, out := os.Stdin, os.Stdout
+	if !term.IsTerminal(int(in.Fd())) {
+		var err error
+		if in, out, err = uv.OpenTTY(); err != nil {
+			return nil, err
+		}
 	}
-	return uv.ControllingConsole()
+	wakeR, wakeW, err := os.Pipe()
+	if err != nil {
+		return nil, err
+	}
+	ttyInput = &input{File: in, wakeR: wakeR, wakeW: wakeW}
+	return uv.NewTerminal(uv.NewConsole(ttyInput, out, os.Environ()), nil), nil
 })
 
-func enableRawMode() error {
-	con, err := console()
-	if err != nil {
-		return err
-	}
-	_, err = con.MakeRaw()
-	return err
+var ttyInput *input
+
+// input is the terminal's input for ultraviolet. Its input loop stays blocked in a read after
+// Stop and would take the next keys from the editor or the color query, so a read here waits
+// with select() and gives up once the terminal is stopped.
+type input struct {
+	*os.File
+	stopped      atomic.Bool
+	wakeR, wakeW *os.File
 }
 
-func disableRawMode() error {
-	con, err := console()
+func (in *input) Read(p []byte) (int, error) {
+	fd, wake := int(in.Fd()), int(in.wakeR.Fd())
+	for !in.stopped.Load() {
+		var set unix.FdSet
+		set.Set(fd)
+		set.Set(wake)
+		if _, err := unix.Select(max(fd, wake)+1, &set, nil, nil, nil); err == unix.EINTR {
+			continue
+		} else if err != nil {
+			return 0, err
+		}
+		if set.IsSet(wake) {
+			var b [1]byte
+			_, _ = in.wakeR.Read(b[:])
+			continue
+		}
+		return in.File.Read(p)
+	}
+	return 0, io.EOF
+}
+
+// stop makes the read in progress, and every read after it, end without reading.
+func (in *input) stop() {
+	in.stopped.Store(true)
+	_, _ = in.wakeW.Write([]byte{0})
+}
+
+// writeOut queues text for the terminal, in order with the frames: images, the clipboard and
+// mode changes go through the screen's own buffer.
+func writeOut(s string) {
+	if t, err := tty(); err == nil {
+		_, _ = t.Screen().WriteString(s)
+	}
+}
+
+// flushOut writes the queued text.
+func flushOut() error {
+	t, err := tty()
 	if err != nil {
 		return err
 	}
-	return con.Restore()
+	return t.Screen().Flush()
+}
+
+// openTerminal starts raw mode and the input events, enters the alternate screen, and turns
+// on `modes`.
+var inAltScreen bool
+
+func openTerminal(modes string) (*uv.Terminal, error) {
+	t, err := tty()
+	if err != nil {
+		return nil, err
+	}
+	ttyInput.stopped.Store(false)
+	if err := t.Start(); err != nil {
+		return nil, err
+	}
+	s := t.Screen()
+	// After the first time, the screen keeps the alternate screen on and starting enters it
+	// again before it draws.
+	if !inAltScreen {
+		s.EnterAltScreen()
+		inAltScreen = true
+	}
+	_, _ = s.WriteString(modes)
+	return t, s.Flush()
+}
+
+// closeTerminal turns off `modes`, leaves the alternate screen, and stops raw mode and the
+// input events, so a program started next gets every key.
+func closeTerminal(modes string) {
+	t, err := tty()
+	if err != nil {
+		return
+	}
+	s := t.Screen()
+	_, _ = s.WriteString(modes)
+	// ultraviolet turns on grapheme width mode 2027 when the terminal has it, and asks again
+	// at the next start.
+	if s.WidthMethod() == ansi.GraphemeWidth {
+		_, _ = s.WriteString(ansi.ResetModeUnicodeCore)
+	}
+	// Stopping leaves the alternate screen. An empty screen keeps it from moving the cursor
+	// to the last row after that.
+	s.Resize(0, 0)
+	_ = s.Flush()
+	ttyInput.stop()
+	_ = t.Stop()
 }
 
 // windowSize is the terminal's size in cells and pixels.
 func windowSize() (*uv.Winsize, error) {
-	con, err := console()
+	t, err := tty()
 	if err != nil {
 		return nil, err
 	}
-	return con.GetWinsize()
-}
-
-// input streams events from the terminal until stopped, so an editor started later gets
-// every key.
-type input struct {
-	events chan uv.Event
-	stop   func()
-}
-
-func startInput() (*input, error) {
-	con, err := console()
-	if err != nil {
-		return nil, err
-	}
-	reader, err := uv.NewCancelReader(con.Reader())
-	if err != nil {
-		return nil, err
-	}
-	ctx, cancel := context.WithCancel(context.Background())
-	in := &input{events: make(chan uv.Event, 64)}
-	done := make(chan struct{})
-	go func() {
-		_ = uv.NewTerminalReader(reader, con.Getenv("TERM")).StreamEvents(ctx, in.events)
-		close(done)
-	}()
-	winch := make(chan os.Signal, 1)
-	signal.Notify(winch, syscall.SIGWINCH)
-	go func() {
-		for {
-			select {
-			case <-winch:
-				select {
-				case in.events <- uv.WindowSizeEvent{}:
-				case <-ctx.Done():
-					return
-				}
-			case <-ctx.Done():
-				return
-			}
-		}
-	}()
-	in.stop = func() {
-		signal.Stop(winch)
-		cancel()
-		reader.Cancel()
-		for {
-			select {
-			case <-in.events:
-			case <-done:
-				return
-			}
-		}
-	}
-	return in, nil
+	return t.GetWinsize()
 }
 
 // Terminal is a full-screen viewport: each frame writes only what changed since the last one.
 type Terminal struct {
-	render *uv.TerminalRenderer
-	screen *uv.RenderBuffer
+	tty    *uv.Terminal
+	screen *uv.TerminalScreen
 	buf    *Buffer
-	// size reads the terminal size; tests replace it.
-	size func() (uint16, uint16, error)
-}
-
-func terminalSize() (uint16, uint16, error) {
-	ws, err := windowSize()
-	if err != nil {
-		return 0, 0, err
-	}
-	return ws.Col, ws.Row, nil
 }
 
 // NewTerminal returns a terminal the size of the screen.
-func NewTerminal() (*Terminal, error) {
-	r := uv.NewTerminalRenderer(out, os.Environ())
-	r.SetFullscreen(true)
-	r.SetRelativeCursor(false)
+func NewTerminal(t *uv.Terminal) (*Terminal, error) {
+	s := t.Screen()
 	// NO_COLOR drops the colors and keeps the other attributes.
-	r.SetColorProfile(colorprofile.TrueColor)
+	s.SetColorProfile(colorprofile.TrueColor)
 	if os.Getenv("NO_COLOR") != "" {
-		r.SetColorProfile(colorprofile.Ascii)
+		s.SetColorProfile(colorprofile.Ascii)
 	}
-	t := &Terminal{render: r, screen: uv.NewRenderBuffer(0, 0), buf: NewBuffer(Rect{}), size: terminalSize}
-	return t, t.Autoresize()
+	tm := &Terminal{tty: t, screen: s, buf: NewBuffer(Rect{})}
+	_, err := tm.Autoresize()
+	return tm, err
 }
 
 // Size is the columns and rows of the terminal.
-func (t *Terminal) Size() (uint16, uint16, error) { return t.size() }
+func (t *Terminal) Size() (uint16, uint16, error) {
+	w, h, err := t.tty.GetSize()
+	return uint16(w), uint16(h), err
+}
 
-// Autoresize resizes the buffers when the terminal size changed.
-func (t *Terminal) Autoresize() error {
-	w, h, err := t.size()
+// Autoresize resizes the buffers when the terminal size changed, and says whether it did.
+func (t *Terminal) Autoresize() (bool, error) {
+	w, h, err := t.Size()
 	if err != nil {
-		return err
+		return false, err
 	}
-	if area := (Rect{Width: w, Height: h}); area != t.buf.Area {
-		t.buf.Resize(area)
-		t.screen.Resize(int(w), int(h))
-		t.render.Resize(int(w), int(h))
-		t.render.Erase()
+	area := Rect{Width: w, Height: h}
+	if area == t.buf.Area {
+		return false, nil
 	}
-	return nil
+	t.buf.Resize(area)
+	t.screen.Resize(int(w), int(h))
+	return true, nil
+}
+
+// Redraw makes the next frame draw every cell, as after an editor used the screen.
+func (t *Terminal) Redraw() {
+	w, h, _ := t.Size()
+	t.buf.Resize(Rect{Width: w, Height: h})
+	t.screen.Resize(int(w), int(h))
 }
 
 // Draw renders a frame and writes what changed.
 func (t *Terminal) Draw(render func(buf *Buffer)) error {
-	if err := t.Autoresize(); err != nil {
+	if _, err := t.Autoresize(); err != nil {
 		return err
 	}
 	t.buf.Reset()
@@ -191,98 +201,17 @@ func (t *Terminal) Draw(render func(buf *Buffer)) error {
 	area := t.buf.Area
 	for y := range int(area.Height) {
 		for x := 0; x < int(area.Width); {
-			cell := uvCell(&t.buf.Content[y*int(area.Width)+x])
-			t.screen.SetCell(x, y, &cell)
+			cell := &t.buf.Content[y*int(area.Width)+x]
+			t.screen.SetCell(x, y, cell)
 			x += max(cell.Width, 1)
 		}
 	}
-	t.render.Render(t.screen)
-	t.reanchor()
-	if err := t.render.Flush(); err != nil {
-		return err
-	}
+	t.screen.Render()
 	// Every frame hides the cursor, as ratatui does, so each frame writes something.
-	return executeOut(hideCursor)
+	_, _ = t.screen.WriteString(ansi.HideCursor)
+	return t.screen.Flush()
 }
 
-// reanchor rewrites the rest of a row after each wide cell that a terminal may draw at another
-// width, such as an emoji sequence on a terminal that measures each code point. ultraviolet
-// writes such a row in one run, so the rest would land off its columns; ratatui moves the
-// cursor after every wide cell, and so does this. A cell drawn narrower leaves blanks.
-func (t *Terminal) reanchor() {
-	width := t.screen.Width()
-	var b strings.Builder
-	var pen uv.Style
-	drifts := func(c *uv.Cell) (int, bool) {
-		drawn := ansi.WcWidth.StringWidth(c.Content)
-		return drawn, c.Width > 1 && drawn != c.Width
-	}
-	for y := range t.screen.Height() {
-		for x := range width {
-			c := t.screen.CellAt(x, y)
-			if c == nil {
-				continue
-			}
-			drawn, ok := drifts(c)
-			if !ok {
-				continue
-			}
-			from := x + min(drawn, c.Width)
-			fmt.Fprint(&b, ansi.CursorPosition(from+1, y+1), ansi.ResetStyle, strings.Repeat(" ", x+c.Width-from))
-			pen = uv.Style{}
-			for cx := x + c.Width; cx < width; cx++ {
-				cell := t.screen.CellAt(cx, y)
-				if cell == nil || cell.Width < 1 {
-					continue
-				}
-				fmt.Fprint(&b, cell.Style.Diff(&pen), cell.Content)
-				pen = cell.Style
-				if _, ok := drifts(cell); ok {
-					break
-				}
-			}
-		}
-	}
-	if b.Len() > 0 {
-		_, _ = t.render.WriteString(ansi.ResetModeAutoWrap + b.String() + ansi.ResetStyle + ansi.SetModeAutoWrap)
-		t.render.SetPosition(-1, -1)
-	}
-}
-
-// Moved tells the renderer that something else moved the cursor, such as an image.
-func (t *Terminal) Moved() { t.render.SetPosition(-1, -1) }
-
-var attrs = [...]struct {
-	m Modifier
-	a uint8
-}{{Bold, uv.AttrBold}, {Dim, uv.AttrFaint}, {Italic, uv.AttrItalic}, {SlowBlink, uv.AttrBlink},
-	{RapidBlink, uv.AttrRapidBlink}, {Reversed, uv.AttrReverse}, {Hidden, uv.AttrConceal}, {CrossedOut, uv.AttrStrikethrough}}
-
-// uvCell is a buffer cell as ultraviolet draws it.
-func uvCell(c *Cell) uv.Cell {
-	s := uv.Style{Fg: uvColor(c.Fg), Bg: uvColor(c.Bg), UnderlineColor: uvColor(c.Underline)}
-	for _, p := range attrs {
-		if c.Modifier&p.m != 0 {
-			s.Attrs |= p.a
-		}
-	}
-	if c.Modifier&Underlined != 0 {
-		s.Underline = uv.UnderlineSingle
-	}
-	symbol := c.Symbol()
-	return uv.Cell{Content: symbol, Style: s, Width: cellWidth(symbol)}
-}
-
-// uvColor is a color as ultraviolet writes it: named colors are palette indexes, as ratatui
-// writes them.
-func uvColor(c Color) color.Color {
-	switch {
-	case c.Kind == ColorReset:
-		return nil
-	case c.Kind <= ColorWhite:
-		return ansi.IndexedColor(c.Kind - ColorBlack)
-	case c.Kind == ColorIndexed:
-		return ansi.IndexedColor(c.Index)
-	}
-	return color.RGBA{c.R, c.G, c.B, 0xff}
-}
+// keepCursor wraps output that moves the cursor, such as an image, so the cursor and pen are
+// back where the renderer left them.
+func keepCursor(s string) string { return ansi.SaveCursor + s + ansi.RestoreCursor }

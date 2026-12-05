@@ -959,7 +959,7 @@ func (t *Theme) seenTints(oldSide bool) *tintColors {
 
 func (t *Theme) movedTint() (Color, bool) {
 	if t.tintBase == nil {
-		return Color{}, false
+		return nil, false
 	}
 	return rgb(mix(movedColor, *t.tintBase, rowTint)), true
 }
@@ -997,11 +997,7 @@ func (t *Theme) tokenStyle(paint highlight.Paint) Style {
 	case highlight.PaintRgb:
 		return Style{}.WithFg(rgb(paint.Rgb))
 	case highlight.PaintPlain:
-		fg := Reset
-		if b := t.base(); b.Fg != nil {
-			fg = *b.Fg
-		}
-		return Style{}.WithFg(fg)
+		return Style{}.WithFg(cmp.Or(t.base().Fg, Reset))
 	case highlight.PaintAnsi:
 		return Style{}.WithFg(ansi(paint.Ansi))
 	default:

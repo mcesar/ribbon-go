@@ -29,14 +29,11 @@ import (
 // RestoreTerminal puts the terminal back as it was before the viewer.
 func RestoreTerminal(graphics Graphics) {
 	// Only Kitty-capable terminals get graphics commands; others may print them as text.
+	off := mouseOff + keysOff + "\x1b[?2004l"
 	if graphics == Kitty {
-		writeOut(ribbons.KittyDelete())
+		off = ribbons.KittyDelete() + off
 	}
-	writeOut(mouseOff)
-	writeOut(keysOff)
-	writeOut("\x1b[?2004l")
-	_ = executeOut(leaveAlternateScreen + showCursor)
-	_ = disableRawMode()
+	closeTerminal(off)
 }
 
 // edit opens `path` at zero-based `line` in $VISUAL or $EDITOR (or vi), with the terminal
@@ -72,15 +69,7 @@ func edit(path string, line int, graphics Graphics) error {
 		// The editor's exit code does not matter.
 		status = nil
 	}
-	if err := enableRawMode(); err != nil {
-		return err
-	}
-	if err := executeOut(enterAlternateScreen + hideCursor); err != nil {
-		return err
-	}
-	writeOut(mouseOn)
-	writeOut(keysOn)
-	if err := flushOut(); err != nil {
+	if _, err := openTerminal(mouseOn + keysOn); err != nil {
 		return err
 	}
 	return status
@@ -90,28 +79,19 @@ func edit(path string, line int, graphics Graphics) error {
 // filters it (words in any order), arrows or Ctrl-N/P move, Enter picks, Esc quits. Returns
 // the index picked, or false.
 func Pick(title string, lines []string) (int, bool, error) {
-	if err := enableRawMode(); err != nil {
+	t, err := openTerminal("")
+	if err != nil {
 		return 0, false, err
 	}
-	if err := executeOut(enterAlternateScreen + hideCursor); err != nil {
-		return 0, false, err
-	}
-	index, ok, err := pickLoop(title, lines)
-	_ = executeOut(leaveAlternateScreen + showCursor)
-	_ = disableRawMode()
-	return index, ok, err
+	defer closeTerminal("")
+	return pickLoop(t, title, lines)
 }
 
-func pickLoop(title string, lines []string) (int, bool, error) {
-	term, err := NewTerminal()
+func pickLoop(t *uv.Terminal, title string, lines []string) (int, bool, error) {
+	term, err := NewTerminal(t)
 	if err != nil {
 		return 0, false, err
 	}
-	in, err := startInput()
-	if err != nil {
-		return 0, false, err
-	}
-	defer in.stop()
 	filter, selected := "", 0
 	for {
 		words := strings.Fields(strings.ToLower(filter))
@@ -147,7 +127,7 @@ func pickLoop(title string, lines []string) (int, bool, error) {
 		if err != nil {
 			return 0, false, err
 		}
-		key, ok := keyOf(normalized(<-in.events))
+		key, ok := keyOf(normalized(<-t.Events()))
 		if !ok {
 			continue
 		}
@@ -182,14 +162,6 @@ func dropLastRune(s string) string {
 
 // Run shows the viewer until it is quit.
 func Run(diffs []FileDiff, settings Settings) (result Outcome, err error) {
-	if err := enableRawMode(); err != nil {
-		return Quit, err
-	}
-	if err := executeOut(enterAlternateScreen + hideCursor); err != nil {
-		return Quit, err
-	}
-	writeOut(mouseOn)
-
 	// Ask before the event loop starts reading the terminal, so the replies are not taken as
 	// keys.
 	terminalColors := termcolors.Query()
@@ -208,11 +180,11 @@ func Run(diffs []FileDiff, settings Settings) (result Outcome, err error) {
 			panic(r)
 		}
 	}()
-	writeOut(keysOn)
-	if err := flushOut(); err != nil {
+	t, err := openTerminal(mouseOn + keysOn)
+	if err != nil {
 		return Quit, err
 	}
-	result, err = eventLoop(diffs, settings, graphics, terminalColors)
+	result, err = eventLoop(t, diffs, settings, graphics, terminalColors)
 	RestoreTerminal(graphics)
 	return result, err
 }
@@ -224,16 +196,11 @@ type imageKey struct {
 	view       ribbons.View
 }
 
-func eventLoop(diffs []FileDiff, settings Settings, graphics Graphics, terminalColors termcolors.TermColors) (Outcome, error) {
-	term, err := NewTerminal()
+func eventLoop(t *uv.Terminal, diffs []FileDiff, settings Settings, graphics Graphics, terminalColors termcolors.TermColors) (Outcome, error) {
+	term, err := NewTerminal(t)
 	if err != nil {
 		return Quit, err
 	}
-	in, err := startInput()
-	if err != nil {
-		return Quit, err
-	}
-	defer func() { in.stop() }()
 	files := make([]*FileState, len(diffs))
 	for i, d := range diffs {
 		files[i] = newFileState(d)
@@ -403,8 +370,7 @@ func eventLoop(diffs []FileDiff, settings Settings, graphics Graphics, terminalC
 			if !samePtr(wanted, lastImage) {
 				if wanted != nil && view.Columns > 0 && view.Rows > 0 {
 					if pixmap, ok := ribbons.Rasterize(app.stream.blocks, emphasis, view, &app.theme.ribbons); ok {
-						writeOut(ribbons.KittyPlace(pixmap, parts.ribbons.X, parts.ribbons.Y, view))
-						term.Moved()
+						writeOut(keepCursor(ribbons.KittyPlace(pixmap, parts.ribbons.X, parts.ribbons.Y, view)))
 					}
 				} else {
 					writeOut(ribbons.KittyDelete())
@@ -444,7 +410,7 @@ func eventLoop(diffs []FileDiff, settings Settings, graphics Graphics, terminalC
 					break
 				}
 			}
-			if next = nextEvent(in, 50*time.Millisecond); next != nil {
+			if next = nextEvent(t, 50*time.Millisecond); next != nil {
 				continue
 			}
 			if app.job != nil {
@@ -519,26 +485,21 @@ func eventLoop(diffs []FileDiff, settings Settings, graphics Graphics, terminalC
 		for next != nil {
 			current := next
 			if _, ok := current.(uv.WindowSizeEvent); ok {
-				if err := term.Autoresize(); err != nil {
+				resized, err := term.Autoresize()
+				if err != nil {
 					return Quit, err
 				}
-				lastImage = nil
+				if resized {
+					lastImage = nil
+				}
 			}
 			if out := app.apply(current, page, maxPosition); out != nil {
 				return *out, nil
 			}
 			if pending := app.pendingEdit; pending != nil {
 				app.pendingEdit = nil
-				in.stop()
 				edited := edit(pending.path, pending.line, graphics)
-				if in, err = startInput(); err != nil {
-					return Quit, err
-				}
-				// A new terminal draws every cell again.
-				writeOut(clearAll)
-				if term, err = NewTerminal(); err != nil {
-					return Quit, err
-				}
+				term.Redraw()
 				lastImage = nil
 				if edited != nil {
 					app.say(fmt.Sprintf("cannot open the editor: %s", edited))
@@ -549,15 +510,15 @@ func eventLoop(diffs []FileDiff, settings Settings, graphics Graphics, terminalC
 			}
 			maxPosition = app.stream.scroll.MaxPosition(bodyRows)
 			app.position = min(app.position, maxPosition)
-			next = nextEvent(in, 0)
+			next = nextEvent(t, 0)
 		}
 	}
 }
 
 // nextEvent is the next input event, or nil when none comes within timeout.
-func nextEvent(in *input, timeout time.Duration) uv.Event {
+func nextEvent(t *uv.Terminal, timeout time.Duration) uv.Event {
 	select {
-	case e := <-in.events:
+	case e := <-t.Events():
 		return normalized(e)
 	case <-time.After(timeout):
 		return nil

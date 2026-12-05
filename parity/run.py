@@ -132,6 +132,14 @@ class DimScreen(pyte.Screen):
 
     # xterm (TERM=xterm-256color has bce) fills the cells that ICH and DCH open with the current
     # background, as erasing does; pyte leaves them blank.
+    def cursor_forward_tab(self, count=None):
+        for _ in range(count or 1):
+            self.tab()
+
+    def cursor_back_tab(self, count=None):
+        for _ in range(count or 1):
+            self.cursor.x = max([stop for stop in self.tabstops if stop < self.cursor.x], default=0)
+
     def insert_characters(self, count=None):
         super().insert_characters(count)
         line = self.buffer[self.cursor.y]
@@ -177,6 +185,12 @@ class DimScreen(pyte.Screen):
         self.cursor.attrs = self.cursor.attrs._replace(blink=extra)
 
 
+class TabStream(pyte.ByteStream):
+    """pyte with the tab moves it lacks: CHT (CSI I) and CBT (CSI Z), which xterm has and Go's
+    renderer uses to move along a row."""
+    csi = {**pyte.ByteStream.csi, "I": "cursor_forward_tab", "Z": "cursor_back_tab"}
+
+
 class Emulator:
     """Feeds terminal output to pyte. Takes out what pyte does not handle (APC kitty graphics,
     OSC, DCS, CSI with < > = and kitty keyboard CSI u) and keeps those as events. Answers the
@@ -184,7 +198,7 @@ class Emulator:
 
     def __init__(self, cols, rows, profile):
         self.screen = DimScreen(cols, rows)
-        self.stream = pyte.ByteStream(self.screen)
+        self.stream = TabStream(self.screen)
         self.pending = b""
         self.profile = profile
         self.replies = []
@@ -237,6 +251,8 @@ class Emulator:
                 seq = data[i:j + 1]
                 if params[:1] in (b"<", b">", b"=") or final == 0x75:
                     self._keyboard(params, final)
+                elif b"$" in params:
+                    pass  # DECRQM and other requests pyte does not know: no reply, as an old terminal
                 elif final == 0x63 and params in (b"", b"0"):  # DA1
                     self.replies.append(b"\x1b[?62;22c")
                 elif final == 0x6e and params == b"6":  # cursor position report

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"golang.org/x/sys/unix"
+	"golang.org/x/term"
 
 	"ribbon/internal/highlight"
 )
@@ -42,6 +43,10 @@ func Query() TermColors {
 		return TermColors{}
 	}
 	defer unix.Close(fd)
+	// Raw mode, so the replies are neither echoed nor held back until a newline.
+	if state, err := term.MakeRaw(fd); err == nil {
+		defer term.Restore(fd, state)
+	}
 	request := []byte("\x1b]10;?\x1b\\\x1b]11;?\x1b\\\x1b]4;1;?\x1b\\\x1b]4;2;?\x1b\\\x1b]4;4;?\x1b\\" + kittyQuery + "\x1b[c")
 	for len(request) > 0 {
 		n, err := unix.Write(fd, request)
