@@ -368,7 +368,12 @@ func parseArgs() (_ *Options, err error) {
 	if err := options.read(false); err != nil {
 		return nil, fmt.Errorf("in %s: %w", path, err)
 	}
-	options.positional = try.E1(flags.NewParser(&options.settings, flags.IgnoreUnknown).ParseArgs(os.Args[1:]))
+	// Arguments after "--" go to git as they are; go-flags would read them and drop the "--".
+	args, rest := os.Args[1:], []string(nil)
+	if i := slices.Index(args, "--"); i >= 0 {
+		args, rest = args[:i], args[i:]
+	}
+	options.positional = append(try.E1(flags.NewParser(&options.settings, flags.IgnoreUnknown).ParseArgs(args)), rest...)
 	switch {
 	case options.Help:
 		fmt.Print(help)
@@ -1226,6 +1231,8 @@ func wait(arguments []string) (_ int, err error) {
 	}
 }
 
+var errSendUsage = errors.New("usage: ribbon send navigate|highlight|clear|reload|note|finding|status ... (see ribbon --help)")
+
 // send is `ribbon send ...`: one request to a listening ribbon. Prints the reply as JSON.
 func send(arguments []string) (_ int, err error) {
 	defer try.Handle(&err)
@@ -1257,6 +1264,9 @@ func send(arguments []string) (_ int, err error) {
 		}
 		return repoPath(path, top), lines, nil
 	}
+	if len(words) == 0 {
+		return 0, errSendUsage
+	}
 	request := listen.Message{Command: words[0], Side: side}
 	switch {
 	case len(words) == 1 && strings.HasPrefix(strings.TrimLeftFunc(words[0], unicode.IsSpace), "{"):
@@ -1281,7 +1291,7 @@ func send(arguments []string) (_ int, err error) {
 		request.Summary = strings.Join(words[2:], " ")
 		request.Rationale, request.Author = f.Rationale, f.Author
 	default:
-		return 0, errors.New("usage: ribbon send navigate|highlight|clear|reload|note|finding|status ... (see ribbon --help)")
+		return 0, errSendUsage
 	}
 	reply, err := listen.Send(socketPath, request)
 	if err != nil {

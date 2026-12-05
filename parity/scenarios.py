@@ -322,6 +322,8 @@ SCENARIOS = [
     cli("cli-send-navigate-none", "cli", ["send", "navigate", "src/main.rs:20"],
         known="Go shows file and socket errors in its own words (open nope.info: no such file or directory), not Rust's io::Error text"),
     cli("cli-send-usage", "cli", ["send", "dance"], expect=["usage: ribbon send"]),
+    cli("cli-send-bare", "cli", ["send"], expect=["usage: ribbon send"]),
+    cli("cli-dash-version", "cli", ["--", "--version"]),
     cli("cli-send-needs-lines", "cli", ["send", "highlight", "src/main.rs"], expect=["needs lines"]),
     cli("cli-send-bad-range", "cli", ["send", "note", "src/main.rs:9-3", "x"], expect=["the first line comes after the last"]),
     cli("cli-send-bad-json", "cli", ["send", "{nope"], expect=["not valid JSON"],
