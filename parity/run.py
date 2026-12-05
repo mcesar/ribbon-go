@@ -1050,6 +1050,32 @@ def check_expectations(scenario, reference):
     return missing
 
 
+def check_go_only(scenario, run):
+    """Checks for a scenario Rust has no counterpart for: the `expect` texts anywhere, each
+    screen's `screens` texts (a leading "!" means the text must not show, a "~" makes it a
+    regex over the screen's lines), no row with a
+    background color on the first screen when `untinted`, and an exit with 0 and no panic."""
+    problems = [f"the Go run does not show {text!r}" for text in check_expectations(scenario, run)]
+    for index, texts in scenario.get("screens", {}).items():
+        if index >= len(run.snapshots):
+            problems.append(f"screen {index}: the Go run took {len(run.snapshots)} screens")
+            continue
+        screen = "\n".join(row_text(row) for row in run.snapshots[index]["cells"])
+        for text in texts:
+            wanted = text.lstrip("!")
+            found = re.search(wanted[1:], screen, re.M) if wanted.startswith("~") else wanted in screen
+            if text.startswith("!") == bool(found):
+                problems.append(f"screen {index}: {'shows' if text.startswith('!') else 'does not show'} {wanted!r}")
+    if scenario.get("untinted") and run.snapshots:
+        tinted = [y for y, row in enumerate(run.snapshots[0]["cells"][:-1]) if any(cell_fields(c)["bg"] != "default" for c in row)]
+        if tinted:
+            problems.append(f"the first screen: rows {tinted[:5]} have a background color")
+    shown = "\n".join(row_text(row) for shot in run.snapshots for row in shot["cells"]) + run.stderr
+    if "panic:" in shown or run.exit_code != 0:
+        problems.append(f"the Go run exited with {run.exit_code}" + (" after a panic" if "panic:" in shown else ""))
+    return problems
+
+
 def noop_steps(scenario, reference):
     """Input steps after which the Rust screen, clipboard and files looked the same as before:
     a hint that the step may not test anything (some, like a second Esc, are meant to)."""
@@ -1079,6 +1105,10 @@ def evaluate(job):
 
     try:
         tui = scenario.get("kind", "tui") == "tui"
+        if scenario.get("go_only"):
+            run = run_one(scenario, options.go_bin, fixture_base, work, bindir)
+            result["problems"] += [{"what": what} for what in check_go_only(scenario, run)]
+            return result
         if options.syntax_lenient and tui:
             rh = run_one(scenario, options.rust_bin, fixture_base, work, bindir, syntax_off=True)
             gh = run_one(scenario, options.go_bin, fixture_base, work, bindir, syntax_off=True)

@@ -177,7 +177,8 @@ calls. Keep it to the stops that matter, usually 3 to 10.
 
 Ranges work as in notes (1-based, inclusive; `oldRange` for removed lines). In ribbon, `t` goes
 to the next stop and `T` back; the stop's text shows under its lines. Writing the file again
-starts a new tour.
+starts a new tour. Tours and notes also work in `ribbon browse [PATHS]`, which shows files with
+no changes, so a tour can walk through existing code.
 
 ## Notes from other tools
 

@@ -205,6 +205,8 @@ type Settings struct {
 	Checks      <-chan string
 	// Compared is what the two sides are, such as "main → working tree", for the status line.
 	Compared *string
+	// Browse is `ribbon browse`: files with no changes, shown whole on one side.
+	Browse bool
 }
 
 // highlighted is the syntax colors for one side of one file, sent by a background goroutine.
@@ -1072,7 +1074,9 @@ type App struct {
 	stream    *Stream
 	position  int
 	wholeFile bool
-	context   int
+	// browse shows files with no changes: whole, on the new side alone.
+	browse  bool
+	context int
 	// picker is the file list, with the selected row of the filtered list.
 	picker *int
 	// pickerFilter is what was typed in the file list.

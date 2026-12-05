@@ -331,6 +331,7 @@ func drawFileTitle(buf *Buffer, area Rect, app *App, index int, oldSide bool, se
 	name := file.diff.name(oldSide)
 	var counts string
 	switch {
+	case app.browse:
 	case app.unified:
 		counts = fmt.Sprintf("-%d +%d", file.removed, file.added)
 	case oldSide:
@@ -518,7 +519,11 @@ func drawStatus(buf *Buffer, area Rect, app *App, file int) {
 		if app.tourStop != nil {
 			tourKeys = "t/T tour  "
 		}
-		message = fmt.Sprintf(" VISUAL %d %s   %sj/k extend  o other end  J/K move  y copy  a note  ? ask  R reviewed  Y change  e edit  Esc cancel", lines, plural(lines, "line"), tourKeys)
+		changeKeys := "R reviewed  Y change  "
+		if app.browse {
+			changeKeys = ""
+		}
+		message = fmt.Sprintf(" VISUAL %d %s   %sj/k extend  o other end  J/K move  y copy  a note  ? ask  %se edit  Esc cancel", lines, plural(lines, "line"), tourKeys, changeKeys)
 	case app.copyMenu:
 		message = " copy:  p path  a absolute path  f file name  l path:line  c change   Esc cancel"
 	case app.noteDraft != nil:
@@ -572,6 +577,7 @@ func (a *App) statusPieces(file int, style Style) []piece {
 	// Where you are.
 	var mode string
 	switch {
+	case a.browse:
 	case a.unified:
 		mode = "UNIFIED"
 	case a.panes == OldPane:
@@ -690,7 +696,9 @@ func (a *App) statusPieces(file int, style Style) []piece {
 		}
 		add(4, color, fmt.Sprintf("%d%% tested%s", percent, stale))
 	}
-	pieces = append(pieces, status.Left(3, []statusSpan{status.Styled(fmt.Sprintf("+%d", added), green), status.Styled(" ", style), status.Styled(fmt.Sprintf("−%d", removed), red)}))
+	if !a.browse {
+		pieces = append(pieces, status.Left(3, []statusSpan{status.Styled(fmt.Sprintf("+%d", added), green), status.Styled(" ", style), status.Styled(fmt.Sprintf("−%d", removed), red)}))
+	}
 	if a.watching {
 		add(4, style, "live, updated "+status.Ago(elapsedSeconds(a.updated)))
 	}
@@ -763,7 +771,11 @@ func (a *App) hereKeys() [][2]string {
 	if picked < 0 {
 		keys = append(keys, [2]string{"a", "note"})
 	}
-	keys = append(keys, [2]string{"n", "next change"})
+	if a.browse {
+		keys = append(keys, [2]string{"]", "next file"}, [2]string{"f", "files"})
+	} else {
+		keys = append(keys, [2]string{"n", "next change"})
+	}
 	// Keys that go to what the data on the left counts, from anywhere.
 	hasKey := func(key string) bool {
 		return slices.ContainsFunc(keys, func(k [2]string) bool { return k[0] == key })

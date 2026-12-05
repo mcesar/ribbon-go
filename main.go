@@ -70,6 +70,8 @@ const help = "ribbon - side-by-side diff with IntelliJ-style ribbons (Kitty grap
 	"    ribbon [OPTIONS] OLD NEW              two files, or two folders (git difftool --dir-diff)\n" +
 	"    ribbon show [COMMIT] [-- PATHS]       one commit, like `git show` (default: HEAD)\n" +
 	"    ribbon stash [STASH] [-- PATHS]       one stash, like `git stash show -p`\n" +
+	"    ribbon browse [PATHS...]              read files with no changes, with tours and notes\n" +
+	"                                          (paths are git pathspecs; default: all tracked files)\n" +
 	"    ribbon pr [NUMBER|URL|list] [-- PATHS]\n" +
 	"                                          a pull request, with `gh`: this branch's, or else\n" +
 	"                                          pick one of the open ones (`list` always picks)\n" +
@@ -185,6 +187,8 @@ type Options struct {
 	positional []string
 	// patch is a patch to show instead of asking git (from stdin, a .patch file, or as a pager).
 	patch *string
+	// browse is `ribbon browse`: positional holds only its pathspecs.
+	browse bool
 	// pullRequest is the pull request shown (`ribbon pr`).
 	pullRequest *github.PullRequest
 	// Read from the settings: the watch interval, the graphics (nil for auto), the layout,
@@ -549,11 +553,16 @@ const (
 	SourcePaths
 	// SourceGit sends anything else to `git diff`.
 	SourceGit
+	// SourceBrowse is `ribbon browse`: tracked files, the same on both sides.
+	SourceBrowse
 )
 
 func source(options *Options) Source {
 	if options.patch != nil {
 		return SourcePatch
+	}
+	if options.browse {
+		return SourceBrowse
 	}
 	positional := options.positional
 	_, counter := os.LookupEnv("GIT_DIFF_PATH_COUNTER")
@@ -612,8 +621,13 @@ func readPairs(options *Options) (_ []Pair, err error) {
 		new := try.E1(read(p[1]))
 		return []Pair{{oldName: name(p[0]), newName: name(p[1]), old: old, new: new, path: p[1]}}, nil
 	}
-	changes := try.E1(git.Changes(p))
-	if options.Untracked {
+	var changes []git.Change
+	if options.browse {
+		changes = try.E1(git.Tracked(p))
+	} else {
+		changes = try.E1(git.Changes(p))
+	}
+	if options.Untracked && !options.browse {
 		untracked := try.E1(git.Untracked(p))
 		changes = append(changes, untracked...)
 		slices.SortStableFunc(changes, func(a, b git.Change) int { return strings.Compare(a.NewName, b.NewName) })
@@ -769,7 +783,8 @@ const commentLookback = 100
 func modelFor(pair *Pair, options *Options, highlighter *highlight.Highlighter) *model.Model {
 	old := model.SplitLines(strings.ToValidUTF8(string(pair.old), "\uFFFD"))
 	new := model.SplitLines(strings.ToValidUTF8(string(pair.new), "\uFFFD"))
-	if !options.IgnoreWhitespace && !options.IgnoreComments && !options.IgnoreImports {
+	// Browsed files have no changes to ignore.
+	if options.browse || !options.IgnoreWhitespace && !options.IgnoreComments && !options.IgnoreImports {
 		return model.FromLines(old, new, nil)
 	}
 	// Finding comments needs a syntax parse, so it is done only near the changes.
@@ -829,7 +844,7 @@ func load(options *Options, highlighter *highlight.Highlighter, report bool) (_ 
 
 	var textPairs []Pair
 	for _, pair := range kept {
-		if string(pair.old) == string(pair.new) {
+		if string(pair.old) == string(pair.new) && (!options.browse || isBinary(pair.new)) {
 			if pair.oldName != pair.newName && report {
 				fmt.Printf("renamed %s -> %s\n", pair.oldName, pair.newName)
 			}
@@ -846,7 +861,7 @@ func load(options *Options, highlighter *highlight.Highlighter, report bool) (_ 
 	models := parallelMap(textPairs, func(pair *Pair) *model.Model { return modelFor(pair, options, highlighter) })
 	diffs := []diffed{}
 	for i, pair := range textPairs {
-		if len(models[i].Blocks) > 0 {
+		if len(models[i].Blocks) > 0 || options.browse {
 			diffs = append(diffs, diffed{pair: pair, model: models[i]})
 		}
 	}
@@ -895,6 +910,9 @@ func signature(options *Options) string {
 		if err != nil {
 			return ""
 		}
+		return string(b)
+	case SourceBrowse:
+		b, _ := git.TrackedSignature(p)
 		return string(b)
 	}
 	var signature strings.Builder
@@ -977,6 +995,8 @@ func comparedLabel(options *Options) *string {
 		return new("a patch")
 	case SourceExternal:
 		return nil
+	case SourceBrowse:
+		return new("browse")
 	case SourcePaths:
 		return new(fmt.Sprintf("%s → %s", options.positional[0], options.positional[1]))
 	}
@@ -1380,6 +1400,13 @@ func run() (_ int, err error) {
 		notice = new(fmt.Sprintf("PR #%d %s", pr.Number, pr.Title))
 		compared = new("into " + pr.BaseRef)
 		options.pullRequest = pr
+	} else if len(options.positional) > 0 && options.positional[0] == "browse" {
+		options.browse = true
+		// The pathspecs, with or without a `--` before them.
+		options.positional = options.positional[1:]
+		if len(options.positional) > 0 && options.positional[0] == "--" {
+			options.positional = options.positional[1:]
+		}
 	} else if args, about, ok := subcommand(options.positional); ok {
 		if options.positional[0] == "show" && about != nil {
 			first, _, _ := strings.Cut(*about, " ")
@@ -1420,7 +1447,7 @@ func run() (_ int, err error) {
 		last = signature(options)
 	}
 	diffs := try.E1(load(options, highlighter, true))
-	if len(diffs) == 0 && watch != nil {
+	if len(diffs) == 0 && watch != nil && !options.browse {
 		fmt.Fprintln(os.Stderr, "ribbon: no changes; watching for changes (Ctrl-C to stop)")
 		for len(diffs) == 0 {
 			time.Sleep(*watch)
@@ -1438,7 +1465,11 @@ func run() (_ int, err error) {
 			if d := slices.Index(options.positional, "--"); d >= 0 && slices.ContainsFunc(options.positional[d+1:], looksLikeRevision) {
 				hint = " (arguments after -- are paths; put commits before --)"
 			}
-			fmt.Fprintf(os.Stderr, "ribbon: no changes%s\n", hint)
+			if options.browse {
+				fmt.Fprintln(os.Stderr, "ribbon: no tracked text files match")
+			} else {
+				fmt.Fprintf(os.Stderr, "ribbon: no changes%s\n", hint)
+			}
 		}
 		return 0, nil
 	}
@@ -1546,6 +1577,7 @@ func run() (_ int, err error) {
 		Coverage:     coverageFile,
 		Top:          top,
 		AgentContext: options.AgentContext,
+		Browse:       options.browse,
 	}
 	files := fileDiffs(diffs)
 	// The editor opens the working-tree file: only when it is the pull request's version.

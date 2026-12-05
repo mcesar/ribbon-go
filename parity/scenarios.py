@@ -17,6 +17,10 @@
     expect    text the Rust run must show (screen, stdout or stderr), so a scenario that breaks
               (for example a fixture change) fails instead of passing on two empty screens
     known     why Go differs here on purpose: a difference is reported as KNOWN, not a failure
+    go_only   Rust has no such feature: only Go runs, and the checks below replace the comparison
+    screens   (go_only) {screen index: texts the screen shows}; a text with a leading "!" must not
+              show; a "~" after it makes the text a regex over the screen's lines
+    untinted  (go_only) on the first screen, no row above the status line has a background color
     mask      regexes; matching text on a row is not compared (time-dependent text only)
     stdin     (cli) a file under the fixture folder for stdin; default /dev/null
 
@@ -83,6 +87,21 @@ UNIFIED = (100, 30)
 EXTERNAL = "GIT_EXTERNAL_DIFF={bin} git --no-pager diff HEAD~1 -- src/main.rs src/util.rs; echo exit=$?"
 
 SCENARIOS = [
+    # ---------------------------------------------------------------- browse (Go only)
+    tui("browse-keys", "keys-navigation", ["browse"], [K("n"), K("]"), K("["), K("f"), K("util"), KEY("enter"), K("R")],
+        go_only=True, untinted=True, expect=["src/util.rs"],
+        screens={0: [".gitignore", "browse", "!NEW SIDE ONLY", "!change 1/"], 1: ["no changes: browsing files"],
+                 2: ["README.md 2/"], 3: [".gitignore 1/"], 6: ["src/util.rs"], 7: ["no changes: browsing files"]}),
+    tui("browse-tour-send", "review-tour-coverage", ["--listen", "browse", "--", "src/*.rs", "src/*.ts"],
+        [K("t"), K("t"), K("t"), K("T"), send("navigate", "src/util.rs:13"), K("j")], overlays=["tour"],
+        go_only=True, untinted=True, expect=["Start here", "Each request passes the context on.", "src/util.rs"],
+        screens={0: ["src/api.ts", "!.gitignore", "!README.md"], 1: ["tour 1/4"], 3: ["tour 3/4"]}),
+    tui("browse-notes-copy", "notes-claude", ["--listen", "browse", "--", "src/api.ts", "src/util.rs"],
+        [send("highlight", "src/util.rs:12-14"), K("a"), K("Read this first."), KEY("enter"), K("y"), K("p"),
+         send("navigate", "src/util.rs:13", "--old"), K("g"), click(30, 10), K("i"), KEY("esc"), K("e", quiet=1.2)],
+        go_only=True, expect=["Read this first.", "getUser   src/api.ts:9", "editor.log"],
+        screens={3: ["Read this first."], 6: ["copied path: src/api.ts"], 7: ["!~^ *src/\\S+ .* src/"]}),
+    tui("browse-no-match", "cli", ["browse", "--", "*.nope"], quit=None, go_only=True, expect=["ribbon: no tracked text files match"]),
     # ---------------------------------------------------------------- render
     tui("render-split-start", "render", B, expect=["src/api.ts", "same edit in 7 places", "HEAD~1 → working tree"]),
     tui("render-unified-start", "render", B, size=UNIFIED, expect=["UNIFIED", "src/api.ts -5 +6"]),
@@ -279,7 +298,7 @@ SCENARIOS = [
     cli("cli-help", "cli", ["--help"], expect=["USAGE:"], known="Go colors code with chroma, so --theme names a chroma style"),
     cli("cli-help-short", "cli", ["-h"], expect=["USAGE:"], known="Go colors code with chroma, so --theme names a chroma style"),
     cli("cli-version", "cli", ["-V"], expect=["ribbon "]),
-    cli("cli-skill", "cli", ["skill"], expect=["name: ribbon-notes"]),
+    cli("cli-skill", "cli", ["skill"], expect=["name: ribbon-notes"], known="the Go skill says tours and notes work in ribbon browse, which Rust does not have"),
     cli("cli-plain-diff", "cli", ["HEAD~1"], expect=["--- a/src/api.ts", "renamed docs/old_name.md -> docs/new_name.md", "Binary files"]),
     cli("cli-plain-diff-ignore", "cli", ["-w", "--ignore-comments", "--ignore-imports", "HEAD~1"], expect=["src/main.rs"]),
     cli("cli-plain-two-files", "cli", ["old.txt", "new.txt"], fixture="plain", expect=["+beta two"]),

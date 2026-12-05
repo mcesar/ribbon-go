@@ -3,6 +3,7 @@ package ui
 import (
 	"fmt"
 	"slices"
+	"strings"
 
 	uv "github.com/charmbracelet/ultraviolet"
 
@@ -217,6 +218,8 @@ func (a *App) applyKey(key uv.Key, page, maxPosition int) *Outcome {
 		a.stepMatch(true)
 	case (char == 'N' || char == 'p') && a.search != nil:
 		a.stepMatch(false)
+	case a.browse && strings.ContainsRune("nNpYrRmUBc<>", char):
+		a.say("no changes: browsing files")
 	case char == 'n':
 		a.stepChange(true)
 	case char == 'N' || char == 'p':

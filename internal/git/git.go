@@ -330,3 +330,54 @@ func untrackedNames(args []string) ([]string, error) {
 	})
 	return names, nil
 }
+
+// trackedNames are the tracked paths that match the pathspecs (all with none), from the top of
+// the repository.
+func trackedNames(pathspecs []string) ([]string, error) {
+	listed, err := git(append([]string{"-c", "core.quotepath=false", "ls-files", "-z", "--full-name", "--"}, pathspecs...)...)
+	if err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(strings.Split(strings.ToValidUTF8(string(listed), "�"), "\x00"), func(name string) bool { return name == "" }), nil
+}
+
+// Tracked are the tracked files that match the pathspecs, read from the working tree, with
+// the same text on both sides. Files missing from the working tree are left out.
+func Tracked(pathspecs []string) ([]Change, error) {
+	root, err := TopLevel()
+	if err != nil {
+		return nil, err
+	}
+	names, err := trackedNames(pathspecs)
+	if err != nil {
+		return nil, err
+	}
+	var changes []Change
+	for _, name := range names {
+		path := filepath.Join(root, name)
+		data, err := os.ReadFile(path)
+		if err != nil || !IsFile(path) {
+			continue
+		}
+		changes = append(changes, Change{OldName: name, NewName: name, Old: data, New: data, Path: path})
+	}
+	return changes, nil
+}
+
+// TrackedSignature changes whenever `Tracked(pathspecs)` would: the list of files, and the
+// time and size of each.
+func TrackedSignature(pathspecs []string) ([]byte, error) {
+	root, err := TopLevel()
+	if err != nil {
+		return nil, err
+	}
+	names, err := trackedNames(pathspecs)
+	if err != nil {
+		return nil, err
+	}
+	var signature []byte
+	for _, name := range names {
+		signature = fmt.Appendf(signature, "%s=%s\x00", name, Stamp(filepath.Join(root, name)))
+	}
+	return signature, nil
+}

@@ -373,9 +373,9 @@ func (a *App) noteRows() []NoteRows {
 			continue
 		}
 		// The unified column shows old lines only inside changes: a note on any other old
-		// line goes under the new line paired with it.
+		// line goes under the new line paired with it. Browsing shows only the new side.
 		oldSide := note.OldSide
-		if a.unified && note.OldSide {
+		if (a.unified || a.browse) && note.OldSide {
 			if newLine, ok := m.NewLineOutsideChanges(line); ok {
 				oldSide, line = false, min(newLine, max(len(m.New)-1, 0))
 			}
@@ -533,6 +533,8 @@ func (a *App) reveal(file int, oldSide bool, line int) bool {
 // navigate scrolls to a file, or to a line (zero-based, -1 for none) of it, opening its fold
 // and showing its side.
 func (a *App) navigate(file int, oldSide bool, line int) error {
+	// Browsed files are the same on both sides, and only the new side shows.
+	oldSide = oldSide && !a.browse
 	count := len(a.files[file].diff.lines(oldSide))
 	if line >= 0 && line >= count {
 		return fmt.Errorf("line %d is past the end (%d lines)", line+1, count)
@@ -554,6 +556,7 @@ func (a *App) navigate(file int, oldSide bool, line int) error {
 // selectLines selects lines (1-based, inclusive) of one version of a file as `v` would,
 // opening their folds and scrolling to them.
 func (a *App) selectLines(file int, oldSide bool, first, last int) error {
+	oldSide = oldSide && !a.browse
 	for line, n := first-1, 0; line < last && n < 2000; line, n = line+1, n+1 {
 		a.reveal(file, oldSide, line)
 	}

@@ -17,6 +17,7 @@ import (
 
 	"ribbon/internal/history"
 	"ribbon/internal/listen"
+	"ribbon/internal/model"
 	"ribbon/internal/moves"
 	"ribbon/internal/notes"
 	"ribbon/internal/reviewed"
@@ -206,7 +207,11 @@ func eventLoop(t *uv.Terminal, diffs []FileDiff, settings Settings, graphics Gra
 		found = markMoves(files)
 	}
 	groups := markRepeats(files)
-	stream := newStream(files, settings.Context, map[foldKey]bool{}, 0, nil, false)
+	context, panes := settings.Context, Both
+	if settings.Browse {
+		context, panes = model.NoContext, NewPane
+	}
+	stream := newStream(files, context, map[foldKey]bool{}, 0, nil, false)
 	highlights := spawnHighlighting(files, settings.Highlighter)
 	defer func() { highlights.close() }()
 	maxWidth, numberWidth := measure(files)
@@ -222,12 +227,14 @@ func eventLoop(t *uv.Terminal, diffs []FileDiff, settings Settings, graphics Gra
 		scrollOff:      settings.ScrollOff,
 		keys:           slices.Clone(settings.Keys),
 		layoutMode:     settings.Layout,
-		splitPanes:     Both,
+		splitPanes:     panes,
+		wholeFile:      settings.Browse,
+		browse:         settings.Browse,
 		theme:          newTheme(settings.Highlighter, terminalColors),
 		numberWidth:    numberWidth,
 		maxWidth:       maxWidth,
 		notice:         settings.Notice,
-		panes:          Both,
+		panes:          panes,
 		opened:         map[foldKey]bool{},
 		wrap:           settings.Wrap,
 		notesFile:      settings.NotesFile,
