@@ -8,6 +8,7 @@ import (
 	"unicode"
 
 	"github.com/clipperhouse/displaywidth"
+	"github.com/samber/lo/it"
 )
 
 // TextArea is the text and its cursor. The zero value is empty.
@@ -21,11 +22,7 @@ var charWidth = displaywidth.Rune
 
 // columnsOf is the display width of chars.
 func columnsOf(chars []rune) int {
-	sum := 0
-	for _, c := range chars {
-		sum += charWidth(c)
-	}
-	return sum
+	return it.SumBy(slices.Values(chars), charWidth)
 }
 
 // isAlphanumeric is true for a letter or a number of any script.

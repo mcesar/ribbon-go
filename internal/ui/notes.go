@@ -11,6 +11,7 @@ import (
 	"time"
 
 	uv "github.com/charmbracelet/ultraviolet"
+	"github.com/samber/lo/it"
 
 	"ribbon/internal/history"
 	"ribbon/internal/model"
@@ -446,12 +447,7 @@ func (a *App) decide(note int, status string, advance bool) {
 	a.loadNotes()
 	a.rebuild(a.stream.wrap)
 	a.pickNoteID(id)
-	left := 0
-	for i := range a.notes {
-		if a.notes[i].IsUndecided() {
-			left++
-		}
-	}
+	left := it.CountBy(it.RangeFrom(0, len(a.notes)), func(i int) bool { return a.notes[i].IsUndecided() })
 	done := "dismissed"
 	if status == "open" {
 		done = "to fix"
@@ -521,12 +517,9 @@ func (a *App) startDraft(question bool) {
 	var oldSide, ok bool
 	if a.selection != nil {
 		start, end := a.selection.Bounds()
-		var lines []lineRef
-		for row := start[0]; row <= end[0]; row++ {
-			if l, found := a.lineOf(a.selection.OldSide, row); found {
-				lines = append(lines, l)
-			}
-		}
+		lines := slices.Collect(it.FilterMap(it.RangeWithSteps(start[0], end[0]+1, 1), func(row int) (lineRef, bool) {
+			return a.lineOf(a.selection.OldSide, row)
+		}))
 		// The note goes on the last line's file and version (unified columns mix both).
 		if len(lines) > 0 {
 			l := lines[len(lines)-1]

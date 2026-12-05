@@ -11,7 +11,10 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"ribbon/internal/edits"
 	"ribbon/internal/model"
+
+	"github.com/samber/lo/it"
 )
 
 // Place is one change: a file and a block index in it.
@@ -62,13 +65,11 @@ func words(line string, ranges []model.Range) string {
 		}
 		pieces = append(pieces, r)
 	}
-	var parts []string
-	for _, r := range pieces {
-		if text, ok := slice(line, r.Start, r.End); ok {
-			parts = append(parts, squash(text))
-		}
-	}
-	return strings.Join(parts, " … ")
+	parts := it.FilterMap(slices.Values(pieces), func(r edits.Range) (string, bool) {
+		text, ok := slice(line, r.Start, r.End)
+		return squash(text), ok
+	})
+	return strings.Join(slices.Collect(parts), " … ")
 }
 
 // signature is an edit's text: for each changed line pair, the removed and the added words
@@ -94,13 +95,8 @@ func signature(m *model.Model, block model.Block) []Pair {
 		return pairs
 	}
 	lines := func(lines []string) string {
-		var out []string
-		for _, l := range lines {
-			if s := squash(l); s != "" {
-				out = append(out, s)
-			}
-		}
-		return strings.Join(out, "\n")
+		out := it.FilterMap(slices.Values(lines), func(l string) (string, bool) { s := squash(l); return s, s != "" })
+		return strings.Join(slices.Collect(out), "\n")
 	}
 	return []Pair{{lines(m.Old[block.A0:block.A1]), lines(m.New[block.B0:block.B1])}}
 }

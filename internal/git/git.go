@@ -13,6 +13,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/samber/lo/it"
 )
 
 // Change is both sides of one changed path.
@@ -201,12 +203,9 @@ func Changes(args []string) ([]Change, error) {
 	if err != nil {
 		return nil, err
 	}
-	var entries []entry
-	for _, e := range parseRaw(raw) {
-		if e.oldMode != submoduleMode && e.newMode != submoduleMode {
-			entries = append(entries, e)
-		}
-	}
+	entries := slices.Collect(it.Filter(slices.Values(parseRaw(raw)), func(e entry) bool {
+		return e.oldMode != submoduleMode && e.newMode != submoduleMode
+	}))
 
 	var ids []string
 	for _, e := range entries {

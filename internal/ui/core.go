@@ -15,6 +15,7 @@ import (
 	selection "ribbon/internal/select"
 
 	uv "github.com/charmbracelet/ultraviolet"
+	"github.com/samber/lo/it"
 )
 
 // lineRef is the line of a row: whether it is an old line, its file and index, and which
@@ -408,11 +409,7 @@ func (a *App) ribbonEmphasis() []ribbons.Emphasis {
 
 // changeIndex is the index of a block in the whole stream, as n/N count changes.
 func (a *App) changeIndex(file, block int) int {
-	n := 0
-	for _, f := range a.files[:file] {
-		n += len(f.diff.Model.Blocks)
-	}
-	return n + block
+	return block + it.SumBy(slices.Values(a.files[:file]), func(f *FileState) int { return len(f.diff.Model.Blocks) })
 }
 
 // changeAt is the file and block of a change in the whole stream.
@@ -464,12 +461,9 @@ func (a *App) fileNamed(path string, oldSide bool) (int, error) {
 		return i, nil
 	}
 	ending := "/" + trimPrefixes(path, "./")
-	var found []int
-	for i, f := range a.files {
-		if strings.HasSuffix(f.diff.name(oldSide), ending) {
-			found = append(found, i)
-		}
-	}
+	found := slices.Collect(it.Filter(it.RangeFrom(0, len(a.files)), func(i int) bool {
+		return strings.HasSuffix(a.files[i].diff.name(oldSide), ending)
+	}))
 	switch len(found) {
 	case 1:
 		return found[0], nil
@@ -580,11 +574,9 @@ func (a *App) selectLines(file int, oldSide bool, first, last int) error {
 
 // remap makes a key from the config file's [keys] table act as the key it names.
 func (a *App) remap(key uv.Key) uv.Key {
-	for _, k := range a.keys {
-		// Shift is part of the character itself ("K"), so it is not compared.
-		if k[0].Code == key.Code && k[0].Mod == key.Mod&^uv.ModShift {
-			return k[1]
-		}
+	// Shift is part of the character itself ("K"), so it is not compared.
+	if k, ok := it.Find(slices.Values(a.keys), func(k [2]uv.Key) bool { return k[0].Code == key.Code && k[0].Mod == key.Mod&^uv.ModShift }); ok {
+		return k[1]
 	}
 	return key
 }
@@ -607,19 +599,9 @@ func (a *App) nextLineRow(oldSide bool, row int, forward bool) (int, bool) {
 		return ok && l.part == 0
 	}
 	if forward {
-		for r := row + 1; r < len(a.stream.side(oldSide)); r++ {
-			if startsLine(r) {
-				return r, true
-			}
-		}
-		return 0, false
+		return it.Find(it.RangeWithSteps(row+1, len(a.stream.side(oldSide)), 1), startsLine)
 	}
-	for r := row - 1; r >= 0; r-- {
-		if startsLine(r) {
-			return r, true
-		}
-	}
-	return 0, false
+	return it.Find(it.RangeWithSteps(row-1, -1, -1), startsLine)
 }
 
 // followRow scrolls so a row of the selection has `scrollOff` rows around it.
@@ -676,20 +658,12 @@ func (a *App) isSelected(oldSide bool, row int) bool {
 // shownRows is the stream rows drawn on one side, from `top`. A side alone drops the blank
 // rows that keep it level with the other side.
 func (a *App) shownRows(oldSide bool, top, count int) []int {
-	var out []int
 	if a.panes == Both {
-		for r := top; r < top+count; r++ {
-			out = append(out, r)
-		}
-		return out
+		return slices.Collect(it.RangeFrom(top, count))
 	}
 	rows := a.stream.side(oldSide)
-	for r := top; r < len(rows) && len(out) < count; r++ {
-		if rows[r] != gapRow {
-			out = append(out, r)
-		}
-	}
-	return out
+	shown := it.Filter(it.RangeWithSteps(top, len(rows), 1), func(r int) bool { return rows[r] != gapRow })
+	return slices.Collect(it.Take(shown, count))
 }
 
 // scrolled is the scroll position `delta` rows away. With one side alone, rows of that side:
@@ -754,12 +728,7 @@ func (a *App) currentChange() int {
 	if a.pickedChange != nil && a.changeOnScreen(*a.pickedChange) {
 		return *a.pickedChange + 1
 	}
-	passed := 0
-	for _, s := range a.stream.changeStarts(a.scrollOff) {
-		if s <= a.position {
-			passed++
-		}
-	}
+	passed := it.CountBy(slices.Values(a.stream.changeStarts(a.scrollOff)), func(s int) bool { return s <= a.position })
 	if len(a.stream.blocks) == 0 {
 		return 0
 	}
@@ -815,13 +784,10 @@ func (a *App) selectedLines() int {
 		return 0
 	}
 	start, end := a.selection.Bounds()
-	n := 0
-	for row := start[0]; row <= end[0]; row++ {
-		if _, ok := a.lineOf(a.selection.OldSide, row); ok {
-			n++
-		}
-	}
-	return n
+	return it.CountBy(it.RangeWithSteps(start[0], end[0]+1, 1), func(row int) bool {
+		_, ok := a.lineOf(a.selection.OldSide, row)
+		return ok
+	})
 }
 
 // startJob runs slow work in a goroutine; `work` returns what to do with its result. One job

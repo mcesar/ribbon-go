@@ -3,12 +3,14 @@ package ui
 import (
 	"cmp"
 	"fmt"
-	uv "github.com/charmbracelet/ultraviolet"
 	"image/color"
 	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf8"
+
+	uv "github.com/charmbracelet/ultraviolet"
+	"github.com/samber/lo/it"
 
 	"ribbon/internal/define"
 	"ribbon/internal/edits"
@@ -537,10 +539,8 @@ func drawStatus(buf *Buffer, area Rect, app *App, file int) {
 		setLine(buf, area.X, area.Y, LineStyled(message, style), area.Width)
 		return
 	}
-	var spans []Span
-	for _, s := range status.Fit(app.statusPieces(file, style), int(area.Width), style) {
-		spans = append(spans, Styled(s.Content, s.Style))
-	}
+	fitted := status.Fit(app.statusPieces(file, style), int(area.Width), style)
+	spans := slices.Collect(it.Map(slices.Values(fitted), func(s statusSpan) Span { return Styled(s.Content, s.Style) }))
 	setLine(buf, area.X, area.Y, spans, area.Width)
 }
 
@@ -676,11 +676,7 @@ func (a *App) statusPieces(file int, style Style) []piece {
 		coverable += f.coverable
 		added += f.added
 		removed += f.removed
-		for _, u := range f.newUncovered {
-			if u {
-				uncovered++
-			}
-		}
+		uncovered += it.Count(slices.Values(f.newUncovered), true)
 	}
 	if coverable > 0 {
 		percent := (coverable - uncovered) * 100 / coverable
@@ -719,15 +715,7 @@ func (a *App) statusPieces(file int, style Style) []piece {
 
 // reviewedCount is how many blocks of all files are marked reviewed.
 func (a *App) reviewedCount() int {
-	done := 0
-	for _, f := range a.files {
-		for _, r := range f.blockReviewed {
-			if r {
-				done++
-			}
-		}
-	}
-	return done
+	return it.SumBy(slices.Values(a.files), func(f *FileState) int { return it.Count(slices.Values(f.blockReviewed), true) })
 }
 
 // hereKeys is the keys that act on what is on screen now, most useful first.

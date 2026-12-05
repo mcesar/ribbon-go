@@ -13,6 +13,7 @@ import (
 	"unicode/utf8"
 
 	uv "github.com/charmbracelet/ultraviolet"
+	"github.com/samber/lo/it"
 
 	"ribbon/internal/history"
 	"ribbon/internal/listen"
@@ -95,12 +96,7 @@ func pickLoop(t *uv.Terminal, title string, lines []string) (int, bool, error) {
 	filter, selected := "", 0
 	for {
 		words := strings.Fields(strings.ToLower(filter))
-		var shown []int
-		for i, line := range lines {
-			if search.HasAllWords(strings.ToLower(line), words) {
-				shown = append(shown, i)
-			}
-		}
+		shown := slices.Collect(it.Filter(it.RangeFrom(0, len(lines)), func(i int) bool { return search.HasAllWords(strings.ToLower(lines[i]), words) }))
 		selected = min(selected, max(len(shown)-1, 0))
 		err := term.Draw(func(buf *Buffer) {
 			area := bounds(buf)

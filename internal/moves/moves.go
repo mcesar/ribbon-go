@@ -4,8 +4,11 @@
 package moves
 
 import (
+	"slices"
 	"strings"
 	"unicode"
+
+	"github.com/samber/lo/it"
 )
 
 // Range is a half-open line range `Start..End`.
@@ -123,11 +126,7 @@ func Find(files []FilePair) []Move {
 				}
 			}
 			if bestLength > 0 {
-				sum := 0
-				for _, k := range oldKeys[oldFile][line : line+bestLength] {
-					sum += alnum(k)
-				}
-				if sum >= minAlnum {
+				if it.SumBy(slices.Values(oldKeys[oldFile][line:line+bestLength]), alnum) >= minAlnum {
 					for i := bestLine; i < bestLine+bestLength; i++ {
 						used[bestFile][i] = true
 					}

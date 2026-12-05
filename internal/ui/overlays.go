@@ -11,6 +11,7 @@ import (
 	"time"
 
 	uv "github.com/charmbracelet/ultraviolet"
+	"github.com/samber/lo/it"
 
 	"ribbon/internal/define"
 	"ribbon/internal/highlight"
@@ -290,13 +291,9 @@ func drawPicker(buf *Buffer, area Rect, app *App, selected int) {
 // pickerFiles is the files the list shows: those whose path holds every word of the filter.
 func (a *App) pickerFiles() []int {
 	words := strings.Fields(strings.ToLower(a.pickerFilter))
-	var shown []int
-	for i := range a.files {
-		if search.HasAllWords(strings.ToLower(a.files[i].diff.NewName), words) {
-			shown = append(shown, i)
-		}
-	}
-	return shown
+	return slices.Collect(it.Filter(it.RangeFrom(0, len(a.files)), func(i int) bool {
+		return search.HasAllWords(strings.ToLower(a.files[i].diff.NewName), words)
+	}))
 }
 
 // definitionWord is the name to look up, with its side and file: the selected text when it is

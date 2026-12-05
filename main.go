@@ -38,6 +38,7 @@ import (
 	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/dsnet/try"
 	"github.com/jessevdk/go-flags"
+	"github.com/samber/lo/it"
 	"golang.org/x/term"
 
 	"ribbon/internal/config"
@@ -628,12 +629,7 @@ func readPairs(options *Options) (_ []Pair, err error) {
 // `index` lines name objects git has; the new side can also be the working-tree file, when it
 // hashes the same. Otherwise both sides are built from the patch.
 func patchPairs(text string) []Pair {
-	var files []*patch.FilePatch
-	for _, f := range patch.Parse(text) {
-		if !f.Binary {
-			files = append(files, f)
-		}
-	}
+	files := slices.Collect(it.Filter(slices.Values(patch.Parse(text)), func(f *patch.FilePatch) bool { return !f.Binary }))
 	root, rootErr := git.TopLevel()
 	var ids []string
 	for _, f := range files {
@@ -823,16 +819,13 @@ func load(options *Options, highlighter *highlight.Highlighter, report bool) (_ 
 	// Read both sides now: git deletes its temporary files when this process exits.
 	pairs := try.E1(readPairs(options))
 	// By the new name; a deleted file by its old one.
-	kept := pairs[:0]
-	for _, pair := range pairs {
+	kept := slices.DeleteFunc(pairs, func(pair Pair) bool {
 		name := pair.newName
 		if pair.newName == "" || pair.newName == "/dev/null" {
 			name = pair.oldName
 		}
-		if !config.Excluded(name, options.Exclude) {
-			kept = append(kept, pair)
-		}
-	}
+		return config.Excluded(name, options.Exclude)
+	})
 
 	var textPairs []Pair
 	for _, pair := range kept {
@@ -989,12 +982,7 @@ func comparedLabel(options *Options) *string {
 	}
 	beforePaths := beforeDash(options.positional)
 	staged := slices.Contains(beforePaths, "--cached") || slices.Contains(beforePaths, "--staged")
-	var revisions []string
-	for _, a := range beforePaths {
-		if !strings.HasPrefix(a, "-") && !exists(a) {
-			revisions = append(revisions, a)
-		}
-	}
+	revisions := slices.Collect(it.Filter(slices.Values(beforePaths), func(a string) bool { return !strings.HasPrefix(a, "-") && !exists(a) }))
 	switch {
 	case len(revisions) == 0 && !staged:
 		return new("unstaged changes")
@@ -1187,12 +1175,7 @@ func wait(arguments []string) (_ int, err error) {
 			_ = os.WriteFile(heartbeat, []byte(strconv.Itoa(os.Getpid())), 0o666)
 		}
 		all, _ := notes.Load(file, true)
-		var open []notes.Note
-		for _, n := range all {
-			if n.IsOpen() && (anyNote || n.IsQuestion()) {
-				open = append(open, n)
-			}
-		}
+		open := slices.Collect(it.Filter(slices.Values(all), func(n notes.Note) bool { return n.IsOpen() && (anyNote || n.IsQuestion()) }))
 		if len(open) > 0 {
 			for i := range open {
 				note := &open[i]
@@ -1213,12 +1196,7 @@ func wait(arguments []string) (_ int, err error) {
 				fmt.Printf("%s %s on %s:%s%s: %s\n", what, id, note.Path, lines, side, note.Summary)
 			}
 			// A viewer shows these as being answered after this process (and its heartbeat) ends.
-			var ids []string
-			for i := range open {
-				if open[i].IsQuestion() && open[i].ID != "" {
-					ids = append(ids, open[i].ID)
-				}
-			}
+			ids := slices.Collect(it.FilterMap(slices.Values(open), func(n notes.Note) (string, bool) { return n.ID, n.IsQuestion() && n.ID != "" }))
 			_ = os.WriteFile(notes.AnsweringFile(file), []byte(strings.Join(ids, "\n")), 0o666)
 			fmt.Printf("Answer in %s: set the reply and \"status\": \"done\", then run ribbon wait again.\n", file)
 			return 0, nil

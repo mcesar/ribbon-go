@@ -27,6 +27,7 @@ import (
 	"ribbon/internal/tour"
 
 	uv "github.com/charmbracelet/ultraviolet"
+	"github.com/samber/lo/it"
 )
 
 const ribbonColumns uint16 = 6
@@ -482,12 +483,7 @@ func newStream(files []*FileState, context int, opened map[foldKey]bool, wrap in
 		left = append(left, headerRow(index))
 		right = append(right, headerRow(index))
 		name := file.diff.NewName
-		var fileNotes []NoteRows
-		for _, n := range noteRows {
-			if n.file == index {
-				fileNotes = append(fileNotes, n)
-			}
-		}
+		fileNotes := slices.Collect(it.Filter(slices.Values(noteRows), func(n NoteRows) bool { return n.file == index }))
 		// Lines with notes stay visible.
 		open := model.Keep{Folds: map[int]bool{}, Old: map[int]bool{}, New: map[int]bool{}}
 		for k := range opened {
@@ -598,10 +594,8 @@ func (s *Stream) stickyFile(top int, oldSide bool) (int, bool) {
 	if top >= len(rows) || rows[top].Kind == RowHeader {
 		return 0, false
 	}
-	for i := top - 1; i >= 0; i-- {
-		if rows[i].Kind == RowHeader {
-			return rows[i].A, true
-		}
+	if i, ok := it.Find(it.RangeWithSteps(top-1, -1, -1), func(i int) bool { return rows[i].Kind == RowHeader }); ok {
+		return rows[i].A, true
 	}
 	return 0, true
 }
@@ -634,12 +628,8 @@ func (s *Stream) headerPosition(file int) int {
 // fileAt is the file whose rows are at the top of the view.
 func (s *Stream) fileAt(position int) int {
 	leftTop, _ := s.scroll.Tops(position)
-	for i, v := range slices.Backward(s.headers) {
-		if v <= leftTop {
-			return i
-		}
-	}
-	return 0
+	_, i, _ := it.FindLastIndexOf(slices.Values(s.headers), func(v int) bool { return v <= leftTop })
+	return max(i, 0)
 }
 
 // unifiedRows is the unified column of one file, from its two sides: rows outside changes

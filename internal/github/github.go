@@ -17,6 +17,8 @@ import (
 	"ribbon/internal/model"
 	"ribbon/internal/notes"
 	"ribbon/internal/patch"
+
+	"github.com/samber/lo/it"
 )
 
 // PullRequest is one pull request.
@@ -271,11 +273,7 @@ func CommentableLines(pr *PullRequest) (Commentable, error) {
 		return nil, err
 	}
 	lines := func(side []patch.Line) LineSet {
-		var numbers []int
-		for _, l := range side {
-			numbers = append(numbers, l.N+1)
-		}
-		return NewLineSet(numbers...)
+		return NewLineSet(slices.Collect(it.Map(slices.Values(side), func(l patch.Line) int { return l.N + 1 }))...)
 	}
 	result := Commentable{}
 	for _, file := range patch.Parse(text) {

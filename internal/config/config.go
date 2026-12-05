@@ -107,12 +107,9 @@ func ParseKey(spec string) (uv.Key, error) {
 // too), `?` one character. A pattern matches the whole path, its end after a `/`
 // (`*.test.ts`, `package-lock.json`), or a folder in it (`generated`, `src/vendor`).
 func Excluded(path string, patterns []string) bool {
-	for _, pattern := range patterns {
-		if regexp.MustCompile(`(?s)(?:^|/)` + glob(pattern) + `(?:/|$)`).MatchString(path) {
-			return true
-		}
-	}
-	return false
+	return slices.ContainsFunc(patterns, func(pattern string) bool {
+		return regexp.MustCompile(`(?s)(?:^|/)` + glob(pattern) + `(?:/|$)`).MatchString(path)
+	})
 }
 
 // glob is the regular expression of a pattern: `*` is any text, `?` one character.

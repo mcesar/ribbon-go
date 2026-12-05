@@ -7,6 +7,8 @@ import (
 	"slices"
 	"strings"
 	"unicode"
+
+	"github.com/samber/lo/it"
 )
 
 const tabWidth = 4
@@ -97,13 +99,7 @@ func IsDefinition(line string) bool {
 // Definitions gives the indexes of the definitions (functions, methods, classes) around
 // `line`, outermost first.
 func Definitions(lines []string, line int) []int {
-	var found []int
-	for _, i := range Enclosing(lines, line, math.MaxInt) {
-		if IsDefinition(lines[i]) {
-			found = append(found, i)
-		}
-	}
-	return found
+	return slices.Collect(it.Filter(slices.Values(Enclosing(lines, line, math.MaxInt)), func(i int) bool { return IsDefinition(lines[i]) }))
 }
 
 // Enclosing gives the indexes of the lines that open the blocks around `line`, outermost

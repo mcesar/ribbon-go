@@ -23,6 +23,8 @@ import (
 	"ribbon/internal/edits"
 	"ribbon/internal/model"
 	selection "ribbon/internal/select"
+
+	"github.com/samber/lo/it"
 )
 
 // Definition is one place a name is defined, with the lines to show: the definition and the
@@ -152,13 +154,9 @@ func FindWord(line, word string) []edits.Range {
 	if word == "" {
 		return nil
 	}
-	var found []edits.Range
-	for _, at := range matchIndices(line, word) {
-		if !lastIsNameChar(line[:at]) && !firstIsNameChar(line[at+len(word):]) {
-			found = append(found, edits.Range{Start: at, End: at + len(word)})
-		}
-	}
-	return found
+	return slices.Collect(it.FilterMap(slices.Values(matchIndices(line, word)), func(at int) (edits.Range, bool) {
+		return edits.Range{Start: at, End: at + len(word)}, !lastIsNameChar(line[:at]) && !firstIsNameChar(line[at+len(word):])
+	}))
 }
 
 // rank tells how likely a line defines `name` (lower first), or false when it does not: the
@@ -505,11 +503,7 @@ func Find(top string, revision *string, name, near string, inDiff func(string) b
 			} else if data, err := os.ReadFile(filepath.Join(top, f.path)); err == nil {
 				text = strings.ToValidUTF8(string(data), "\uFFFD")
 			}
-			var fileLines []string
-			for _, l := range model.SplitLines(text) {
-				fileLines = append(fileLines, strings.ReplaceAll(l, "\t", "    "))
-			}
-			files[f.path] = fileLines
+			files[f.path] = slices.Collect(it.Map(slices.Values(model.SplitLines(text)), func(l string) string { return strings.ReplaceAll(l, "\t", "    ") }))
 		}
 		fileLines := files[f.path]
 		if f.line == 0 || f.line > len(fileLines) {

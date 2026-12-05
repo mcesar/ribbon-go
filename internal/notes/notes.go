@@ -26,8 +26,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/clipperhouse/displaywidth"
 	"ribbon/internal/model"
+
+	"github.com/clipperhouse/displaywidth"
 )
 
 // Note is one note. An empty string is a field the note does not have.

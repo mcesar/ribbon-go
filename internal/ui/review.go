@@ -3,9 +3,11 @@ package ui
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	uv "github.com/charmbracelet/ultraviolet"
+	"github.com/samber/lo/it"
 
 	"ribbon/internal/github"
 	"ribbon/internal/listen"
@@ -20,12 +22,7 @@ func (a *App) askToPost() {
 		a.say("P reviews a pull request: open one with ribbon pr NUMBER")
 		return
 	}
-	var open []int
-	for n := range a.notes {
-		if a.notes[n].IsOpen() {
-			open = append(open, n)
-		}
-	}
+	open := slices.Collect(it.Filter(it.RangeFrom(0, len(a.notes)), func(n int) bool { return a.notes[n].IsOpen() }))
 	a.review = &ReviewDraft{notes: open}
 }
 
@@ -98,12 +95,7 @@ func (a *App) post(noteIndexes []int, verdict github.Verdict, summary string) {
 			elsewhereCount = len(elsewhere)
 			url, err = github.PostReview(&pr, verdict, summary, comments, elsewhere)
 		}
-		var ids []string
-		for _, n := range chosen {
-			if n.ID != "" {
-				ids = append(ids, n.ID)
-			}
-		}
+		ids := slices.Collect(it.FilterMap(slices.Values(chosen), func(n notes.Note) (string, bool) { return n.ID, n.ID != "" }))
 		return func(app *App) {
 			if err != nil {
 				app.say(err.Error())

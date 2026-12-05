@@ -15,6 +15,8 @@ import (
 	"time"
 
 	"ribbon/internal/notes"
+
+	"github.com/samber/lo/it"
 )
 
 // ReviewedFile is `.ribbon/reviewed.json` next to the notes file.
@@ -89,9 +91,7 @@ func Set(path string, changes []Change, reviewed bool) error {
 	})
 	if reviewed {
 		at := time.Now().Unix()
-		for _, c := range changes {
-			doc.Reviewed = append(doc.Reviewed, mark{Hash: c.Hash, Path: c.Path, At: at})
-		}
+		doc.Reviewed = slices.AppendSeq(doc.Reviewed, it.Map(slices.Values(changes), func(c Change) mark { return mark{Hash: c.Hash, Path: c.Path, At: at} }))
 	}
 	return notes.WriteJSON(path, doc)
 }

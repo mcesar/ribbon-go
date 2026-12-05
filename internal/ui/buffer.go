@@ -2,6 +2,7 @@ package ui
 
 import (
 	"image/color"
+	"slices"
 	"strings"
 	"unicode"
 
@@ -9,6 +10,7 @@ import (
 	"github.com/charmbracelet/x/ansi"
 	"github.com/clipperhouse/displaywidth"
 	"github.com/clipperhouse/uax29/v2/graphemes"
+	"github.com/samber/lo/it"
 )
 
 // This file holds the screen model: ultraviolet cells, styles that patch them as ratatui's
@@ -205,19 +207,13 @@ type Line = []Span
 
 // LineStyled returns a line of text in style, one span per line of text.
 func LineStyled(text string, style Style) Line {
-	var spans Line
-	for _, piece := range splitLines(text) {
-		spans = append(spans, Styled(piece, style))
-	}
-	return spans
+	return slices.Collect(it.Map(slices.Values(splitLines(text)), func(piece string) Span { return Styled(piece, style) }))
 }
 
 // splitLines splits s at each "\n" and drops one "\r" before it. A final "\n" gives no empty
 // line.
 func splitLines(s string) []string {
-	var out []string
-	for line := range strings.Lines(s) {
-		out = append(out, strings.TrimSuffix(strings.TrimSuffix(line, "\n"), "\r"))
-	}
-	return out
+	return slices.Collect(it.Map(strings.Lines(s), func(line string) string {
+		return strings.TrimSuffix(strings.TrimSuffix(line, "\n"), "\r")
+	}))
 }

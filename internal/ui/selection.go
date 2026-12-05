@@ -12,6 +12,7 @@ import (
 	"unicode/utf8"
 
 	uv "github.com/charmbracelet/ultraviolet"
+	"github.com/samber/lo/it"
 
 	"ribbon/internal/define"
 	"ribbon/internal/model"
@@ -81,13 +82,10 @@ func (a *App) changeText() (text string, what string, ok bool) {
 	block := a.stream.blocks[index]
 	// A side's lines in the change (in the unified column, the old or new ones).
 	lines := func(oldSide bool, from, to int) []lineRef {
-		var out []lineRef
-		for r := from; r < to; r++ {
-			if l, ok := a.lineOf(oldSide, r); ok && l.part == 0 && l.isOld == oldSide {
-				out = append(out, l)
-			}
-		}
-		return out
+		return slices.Collect(it.FilterMap(it.RangeWithSteps(from, to, 1), func(r int) (lineRef, bool) {
+			l, ok := a.lineOf(oldSide, r)
+			return l, ok && l.part == 0 && l.isOld == oldSide
+		}))
 	}
 	oldLines, newLines := lines(true, block.A0, block.A1), lines(false, block.B0, block.B1)
 	var file int
@@ -250,12 +248,9 @@ func (a *App) goToLines(text string) error {
 		if exact != nil {
 			// Words of the path in any order, as the file list matches.
 			words := strings.FieldsFunc(strings.ToLower(*path), func(r rune) bool { return r == '/' || r == ' ' })
-			var found []int
-			for i, state := range a.files {
-				if search.HasAllWords(strings.ToLower(state.diff.name(oldSide)), words) {
-					found = append(found, i)
-				}
-			}
+			found := slices.Collect(it.Filter(it.RangeFrom(0, len(a.files)), func(i int) bool {
+				return search.HasAllWords(strings.ToLower(a.files[i].diff.name(oldSide)), words)
+			}))
 			switch len(found) {
 			case 1:
 				f = found[0]
@@ -674,11 +669,7 @@ func (a *App) highlightClickedWord() {
 		a.word = nil
 	case found:
 		count := func(lines []string) int {
-			n := 0
-			for _, l := range lines {
-				n += len(define.FindWord(l, word))
-			}
-			return n
+			return it.SumBy(slices.Values(lines), func(l string) int { return len(define.FindWord(l, word)) })
 		}
 		oldUses, newUses := 0, 0
 		for _, f := range a.files {

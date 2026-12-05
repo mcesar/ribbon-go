@@ -11,8 +11,10 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/clipperhouse/displaywidth"
 	"ribbon/internal/search"
+
+	"github.com/clipperhouse/displaywidth"
+	"github.com/samber/lo/it"
 )
 
 // Span is a piece of text with one style.
@@ -48,11 +50,7 @@ func Right[S any](priority uint8, spans []Span[S]) Piece[S] {
 func (p Piece[S]) width() int { return spansWidth(p.Spans) }
 
 func spansWidth[S any](spans []Span[S]) int {
-	sum := 0
-	for _, s := range spans {
-		sum += displaywidth.String(s.Content)
-	}
-	return sum
+	return it.SumBy(slices.Values(spans), func(s Span[S]) int { return displaywidth.String(s.Content) })
 }
 
 const (

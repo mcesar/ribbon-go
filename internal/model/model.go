@@ -4,6 +4,7 @@ package model
 
 import (
 	"cmp"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -11,6 +12,8 @@ import (
 
 	"ribbon/internal/context"
 	"ribbon/internal/edits"
+
+	"github.com/samber/lo/it"
 )
 
 // Range is a half-open byte range `Start..End` inside a line.
@@ -519,24 +522,12 @@ type Keep struct {
 
 // anyInRange is true when the set holds a line in `from..to`.
 func anyInRange(set map[int]bool, from, to int) bool {
-	for line, ok := range set {
-		if ok && line >= from && line < to {
-			return true
-		}
-	}
-	return false
+	return it.SomeBy(maps.Keys(set), func(line int) bool { return set[line] && line >= from && line < to })
 }
 
 // inRange gives the lines of the set in `from..to`, in order.
 func inRange(set map[int]bool, from, to int) []int {
-	var lines []int
-	for line, ok := range set {
-		if ok && line >= from && line < to {
-			lines = append(lines, line)
-		}
-	}
-	slices.Sort(lines)
-	return lines
+	return slices.Sorted(it.Filter(maps.Keys(set), func(line int) bool { return set[line] && line >= from && line < to }))
 }
 
 // maxFoldContext is the most definitions shown inside one fold.
@@ -753,10 +744,6 @@ func (s *ScrollMap) PositionOfRow(row int, oldSide bool) int {
 // BlockStart gives the scroll position where the scroll block starting at old row `a0` and new
 // row `b0` begins.
 func (s *ScrollMap) BlockStart(a0, b0 int) (int, bool) {
-	for _, seg := range s.segments {
-		if seg.a0 == a0 && seg.b0 == b0 {
-			return seg.start, true
-		}
-	}
-	return 0, false
+	seg, ok := it.Find(slices.Values(s.segments), func(seg segment) bool { return seg.a0 == a0 && seg.b0 == b0 })
+	return seg.start, ok
 }
