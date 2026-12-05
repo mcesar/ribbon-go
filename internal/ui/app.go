@@ -985,24 +985,17 @@ func (t *Theme) tints(oldSide bool) *tintColors {
 	return &tintColors{rgb(mix(color, *t.tintBase, rowTint)), rgb(mix(color, *t.tintBase, wordTint))}
 }
 
-func (t *Theme) tokenStyle(paint highlight.Paint) Style {
-	ansi := func(index uint8) Color {
-		palette := [...]Color{Reset, Red, Green, Yellow, Blue, Magenta, Cyan}
-		if int(index) < len(palette) {
-			return palette[index]
-		}
-		return Reset
+func (t *Theme) tokenStyle(row Style, paint highlight.Paint) Style {
+	palette := [...]Color{Reset, Red, Green, Yellow, Blue, Magenta, Cyan}
+	switch {
+	case paint.Kind == highlight.PaintRgb:
+		return row.WithFg(rgb(paint.Rgb))
+	case paint.Kind == highlight.PaintAnsi && int(paint.Ansi) < len(palette):
+		return row.WithFg(palette[paint.Ansi])
+	case paint.Kind == highlight.PaintComment:
+		return row.WithFg(t.comment).Add(Italic)
 	}
-	switch paint.Kind {
-	case highlight.PaintRgb:
-		return Style{}.WithFg(rgb(paint.Rgb))
-	case highlight.PaintPlain:
-		return Style{}.WithFg(cmp.Or(t.base().Fg, Reset))
-	case highlight.PaintAnsi:
-		return Style{}.WithFg(ansi(paint.Ansi))
-	default:
-		return Style{}.WithFg(t.comment).Add(Italic)
-	}
+	return row.WithFg(cmp.Or(t.base().Fg, Reset))
 }
 
 // wordUses is the word a click highlights, whole, on both sides; and how often it is on each

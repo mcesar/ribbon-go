@@ -1,6 +1,7 @@
 package ui
 
 import (
+	uv "github.com/charmbracelet/ultraviolet"
 	"slices"
 	"testing"
 )
@@ -8,27 +9,27 @@ import (
 // TestBorderedBlockDrawsCornersTitlesAndKeepsTheInside draws a box over text and checks the
 // border, the titles in their style, and that the inside keeps its cells.
 func TestBorderedBlockDrawsCornersTitlesAndKeepsTheInside(t *testing.T) {
-	buf := NewBuffer(NewRect(0, 0, 8, 4))
-	buf.SetStringn(0, 1, "abcdefgh", 8, Style{}.WithFg(Red))
+	buf := uv.NewBuffer(8, 4)
+	setString(buf, 0, 1, "abcdefgh", 8, Style{}.WithFg(Red))
 	border := Style{}.WithFg(Blue)
-	renderBorderedBlock(buf, NewRect(1, 0, 6, 3), border, LineStyled("top title", Style{}.Add(Bold)), LineStyled("end", Style{}))
+	drawBorder(buf, NewRect(1, 0, 6, 3), border, LineStyled("top title", Style{}.Add(Bold)), LineStyled("end", Style{}))
 	rows := make([]string, 4)
 	for y := range 4 {
 		for x := range 8 {
-			rows[y] += buf.At(uint16(x), uint16(y)).Content
+			rows[y] += cellAt(buf, uint16(x), uint16(y)).Content
 		}
 	}
 	want := []string{" ┌top ┐ ", "a│cdef│h", " └end─┘ ", "        "}
 	if !slices.Equal(rows, want) {
 		t.Fatalf("got %q, want %q", rows, want)
 	}
-	if c := buf.At(1, 1); c.Style.Fg != Blue {
+	if c := cellAt(buf, 1, 1); c.Style.Fg != Blue {
 		t.Errorf("border color %v", c.Style.Fg)
 	}
-	if c := buf.At(2, 0); c.Style.Attrs&Bold == 0 || c.Style.Fg != Blue {
+	if c := cellAt(buf, 2, 0); c.Style.Attrs&Bold == 0 || c.Style.Fg != Blue {
 		t.Errorf("title style %+v: bold over the border color", c.Style)
 	}
-	if c := buf.At(3, 1); c.Style.Fg != Red {
+	if c := cellAt(buf, 3, 1); c.Style.Fg != Red {
 		t.Errorf("inside color %v, want the text's", c.Style.Fg)
 	}
 }
@@ -36,18 +37,18 @@ func TestBorderedBlockDrawsCornersTitlesAndKeepsTheInside(t *testing.T) {
 // TestStylesPatchCells checks that a style sets only what it names, Reset clears a color, and
 // a wide character blanks the cell it covers.
 func TestStylesPatchCells(t *testing.T) {
-	buf := NewBuffer(NewRect(0, 0, 4, 1))
-	buf.SetStringn(0, 0, "ab", 4, Style{}.WithFg(Red).WithBg(Blue).Add(Bold))
-	buf.SetStyle(NewRect(0, 0, 1, 1), Style{}.WithBg(Reset).Remove(Bold))
-	if c := buf.At(0, 0); c.Style.Fg != Red || c.Style.Bg != nil || c.Style.Attrs&Bold != 0 {
+	buf := uv.NewBuffer(4, 1)
+	setString(buf, 0, 0, "ab", 4, Style{}.WithFg(Red).WithBg(Blue).Add(Bold))
+	setString(buf, 0, 0, "a", 1, Style{}.WithBg(Reset))
+	if c := cellAt(buf, 0, 0); c.Style.Fg != Red || c.Style.Bg != nil || c.Style.Attrs&Bold == 0 {
 		t.Errorf("patched cell %+v", c.Style)
 	}
-	if c := buf.At(1, 0); c.Style.Bg != Blue || c.Style.Attrs&Bold == 0 {
+	if c := cellAt(buf, 1, 0); c.Style.Bg != Blue || c.Style.Attrs&Bold == 0 {
 		t.Errorf("untouched cell %+v", c.Style)
 	}
-	x, _ := buf.SetStringn(2, 0, "世", 4, Style{})
-	if x != 4 || buf.At(2, 0).Width != 2 || buf.At(3, 0).Content != " " {
-		t.Errorf("wide character: x %d, cells %+v %+v", x, *buf.At(2, 0), *buf.At(3, 0))
+	x := setString(buf, 2, 0, "世", 4, Style{})
+	if x != 4 || cellAt(buf, 2, 0).Width != 2 || cellAt(buf, 3, 0).Content != " " {
+		t.Errorf("wide character: x %d, cells %+v %+v", x, *cellAt(buf, 2, 0), *cellAt(buf, 3, 0))
 	}
 }
 

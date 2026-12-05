@@ -38,7 +38,7 @@ func numbers(n int) string {
 }
 
 func TestSkipsColumnsAcrossSpansAndWideCharacters(t *testing.T) {
-	spans := []Span{Raw("const "), Raw("total"), Raw(" = 1")}
+	spans := []Span{Styled("const ", Style{}), Styled("total", Style{}), Styled(" = 1", Style{})}
 	if got := spansText(skipColumns(spans, 0)); got != "const total = 1" {
 		t.Fatal(got)
 	}
@@ -49,7 +49,7 @@ func TestSkipsColumnsAcrossSpansAndWideCharacters(t *testing.T) {
 		t.Fatal(got)
 	}
 	// A two-column character cut in half leaves one space in its place.
-	if got := spansText(skipColumns([]Span{Raw("a漢b")}, 2)); got != " b" {
+	if got := spansText(skipColumns([]Span{Styled("a漢b", Style{})}, 2)); got != " b" {
 		t.Fatalf("%q", got)
 	}
 }

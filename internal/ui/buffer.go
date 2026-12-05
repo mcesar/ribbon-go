@@ -58,11 +58,10 @@ const (
 	Reversed = uv.AttrReverse
 )
 
-// Style is optional colors, and the attributes it adds and removes. A nil color leaves the
-// cell's color as it is.
+// Style is optional colors and the attributes it adds. A nil color leaves the cell's color.
 type Style struct {
-	Fg, Bg   Color
-	add, sub uint8
+	Fg, Bg Color
+	add    uint8
 }
 
 // WithFg returns s with the text color c.
@@ -72,29 +71,7 @@ func (s Style) WithFg(c Color) Style { s.Fg = c; return s }
 func (s Style) WithBg(c Color) Style { s.Bg = c; return s }
 
 // Add returns s that adds the attributes a.
-func (s Style) Add(a uint8) Style {
-	s.sub &^= a
-	s.add |= a
-	return s
-}
-
-// Remove returns s that removes the attributes a.
-func (s Style) Remove(a uint8) Style {
-	s.add &^= a
-	s.sub |= a
-	return s
-}
-
-// Patch returns s with other on top: the other style's set values win.
-func (s Style) Patch(other Style) Style {
-	if other.Fg != nil {
-		s.Fg = other.Fg
-	}
-	if other.Bg != nil {
-		s.Bg = other.Bg
-	}
-	return s.Remove(other.sub).Add(other.add)
-}
+func (s Style) Add(a uint8) Style { s.add |= a; return s }
 
 // apply puts the style on a cell: its set colors, and its attributes added and removed.
 func (s Style) apply(c *uv.Cell) {
@@ -104,7 +81,7 @@ func (s Style) apply(c *uv.Cell) {
 	if s.Bg != nil {
 		c.Style.Bg = cellColor(s.Bg)
 	}
-	c.Style.Attrs = c.Style.Attrs&^s.sub | s.add
+	c.Style.Attrs |= s.add
 }
 
 // put writes a symbol in the style on a cell.
@@ -125,14 +102,14 @@ func NewRect(x, y, w, h uint16) Rect {
 	return Rect{X: x, Y: y, Width: min(w, maxWidth), Height: min(h, maxHeight)}
 }
 
-// Area is the cell count.
-func (r Rect) Area() int { return int(r.Width) * int(r.Height) }
+// uv is the rectangle as ultraviolet's.
+func (r Rect) uv() uv.Rectangle { return uv.Rect(int(r.X), int(r.Y), int(r.Width), int(r.Height)) }
 
-// Right is the first column past the rectangle (saturating).
-func (r Rect) Right() uint16 { return satAdd16(r.X, r.Width) }
+// Right is the first column past the rectangle.
+func (r Rect) Right() uint16 { return r.X + r.Width }
 
-// Bottom is the first row past the rectangle (saturating).
-func (r Rect) Bottom() uint16 { return satAdd16(r.Y, r.Height) }
+// Bottom is the first row past the rectangle.
+func (r Rect) Bottom() uint16 { return r.Y + r.Height }
 
 // IsEmpty is true for a rectangle with no cells.
 func (r Rect) IsEmpty() bool { return r.Width == 0 || r.Height == 0 }
@@ -151,13 +128,6 @@ func (r Rect) Intersection(o Rect) Rect {
 	return Rect{X: x1, Y: y1, Width: satSub16(x2, x1), Height: satSub16(y2, y1)}
 }
 
-func satAdd16(a, b uint16) uint16 {
-	if s := uint32(a) + uint32(b); s <= 0xffff {
-		return uint16(s)
-	}
-	return 0xffff
-}
-
 func satSub16(a, b uint16) uint16 { return max(a, b) - b }
 
 // cellWidth is the columns a symbol fills.
@@ -169,127 +139,56 @@ func cellWidth(s string) int {
 	return min(w, 0xffff)
 }
 
-// Buffer is the cells of an area, row by row.
-type Buffer struct {
-	Area    Rect
-	Content []uv.Cell
-}
+// Buffer is the cells of the screen, from (0, 0).
+type Buffer = uv.Buffer
 
-// NewBuffer returns a buffer of empty cells.
-func NewBuffer(area Rect) *Buffer {
-	b := &Buffer{}
-	b.Resize(area)
-	return b
-}
+// screen is a buffer as ultraviolet's drawing helpers take it: with our width method.
+type screen struct{ *Buffer }
 
-func (b *Buffer) indexOf(x, y uint16) (int, bool) {
-	if !b.Area.Contains(x, y) {
-		return 0, false
-	}
-	return int(y-b.Area.Y)*int(b.Area.Width) + int(x-b.Area.X), true
-}
+func (screen) WidthMethod() uv.WidthMethod { return widthMethod{} }
 
-// Cell returns the cell at (x, y), or nil outside the buffer.
-func (b *Buffer) Cell(x, y uint16) *uv.Cell {
-	i, ok := b.indexOf(x, y)
-	if !ok {
-		return nil
-	}
-	return &b.Content[i]
-}
+type widthMethod struct{}
 
-// At returns the cell at (x, y). It panics outside the buffer.
-func (b *Buffer) At(x, y uint16) *uv.Cell {
-	i, ok := b.indexOf(x, y)
-	if !ok {
-		panic("index outside of buffer")
-	}
-	return &b.Content[i]
-}
+func (widthMethod) StringWidth(s string) int { return cellWidth(s) }
 
-func containsControl(s string) bool {
-	return strings.IndexFunc(s, unicode.IsControl) >= 0
-}
+// bounds is the rectangle a buffer covers.
+func bounds(b *Buffer) Rect { return NewRect(0, 0, uint16(b.Width()), uint16(b.Height())) }
 
-// splitGraphemes splits text into the user-perceived characters that fill one cell each,
-// keeping an Indic consonant cluster (स्ते) in one cell.
-func splitGraphemes(s string) []string {
-	var out []string
+// cellAt returns the cell at (x, y), or nil outside the buffer.
+func cellAt(b *Buffer, x, y uint16) *uv.Cell { return b.CellAt(int(x), int(y)) }
+
+// setString writes the graphemes of s from (x, y) while they fit in maxWidth columns and
+// inside the buffer, and returns the column after the last one written. Control characters
+// and graphemes with no width are left out.
+func setString(b *Buffer, x, y uint16, s string, maxWidth int, style Style) uint16 {
+	end := min(b.Width(), int(x)+max(maxWidth, 0))
 	g := graphemes.FromString(s)
 	for g.Next() {
-		out = append(out, g.Value())
-	}
-	return out
-}
-
-// SetStringn writes graphemes from x while they fit in maxWidth
-// columns and inside the buffer. Returns the column after the last one written.
-func (b *Buffer) SetStringn(x, y uint16, s string, maxWidth int, style Style) (uint16, uint16) {
-	mw := uint16(0xffff)
-	if maxWidth >= 0 && maxWidth < 0xffff {
-		mw = uint16(maxWidth)
-	}
-	remaining := min(satSub16(b.Area.Right(), x), mw)
-	for _, symbol := range splitGraphemes(s) {
-		if containsControl(symbol) {
-			continue
-		}
+		symbol := g.Value()
 		w := cellWidth(symbol)
-		if w == 0 {
+		if w == 0 || strings.IndexFunc(symbol, unicode.IsControl) >= 0 {
 			continue
 		}
-		if int(remaining) < w {
+		if int(x)+w > end {
 			break
 		}
-		remaining -= uint16(w)
-		put(b.At(x, y), symbol, style)
-		next := int(x) + w
-		x++
-		for int(x) < next {
-			*b.At(x, y) = uv.EmptyCell
-			x++
+		put(cellAt(b, x, y), symbol, style)
+		for i := 1; i < w; i++ {
+			*cellAt(b, x+uint16(i), y) = uv.EmptyCell
 		}
+		x += uint16(w)
 	}
-	return x, y
+	return x
 }
 
-// SetLine writes the spans of a line from (x, y), in at most maxWidth columns.
-func (b *Buffer) SetLine(x, y uint16, line Line, maxWidth uint16) (uint16, uint16) {
-	remaining := maxWidth
-	for _, span := range line.Spans {
-		if remaining == 0 {
-			break
-		}
-		px, _ := b.SetStringn(x, y, span.Content, int(remaining), line.Style.Patch(span.Style))
-		w := satSub16(px, x)
-		x = px
-		remaining = satSub16(remaining, w)
+// setLine writes the spans of a line from (x, y), in at most maxWidth columns, and returns
+// the column after the last one written.
+func setLine(b *Buffer, x, y uint16, line Line, maxWidth uint16) uint16 {
+	end := int(x) + int(maxWidth)
+	for _, span := range line {
+		x = setString(b, x, y, span.Content, end-int(x), span.Style)
 	}
-	return x, y
-}
-
-// SetStyle applies style to every cell of area.
-func (b *Buffer) SetStyle(area Rect, style Style) {
-	area = b.Area.Intersection(area)
-	for y := area.Y; y < area.Bottom(); y++ {
-		for x := area.X; x < area.Right(); x++ {
-			style.apply(b.At(x, y))
-		}
-	}
-}
-
-// Resize gives the buffer a new area of empty cells.
-func (b *Buffer) Resize(area Rect) {
-	b.Content = make([]uv.Cell, area.Area())
-	b.Area = area
-	b.Reset()
-}
-
-// Reset empties every cell.
-func (b *Buffer) Reset() {
-	for i := range b.Content {
-		b.Content[i] = uv.EmptyCell
-	}
+	return x
 }
 
 // Span is text in one style.
@@ -298,32 +197,17 @@ type Span struct {
 	Style   Style
 }
 
-// Raw returns a span with no style.
-func Raw(text string) Span { return Span{Content: text} }
-
 // Styled returns a span of text in style.
 func Styled(text string, style Style) Span { return Span{Content: text, Style: style} }
 
-// Line is spans, with a style under them all.
-type Line struct {
-	Spans []Span
-	Style Style
-}
+// Line is spans drawn one after another.
+type Line = []Span
 
-// LineFrom returns a line of spans.
-func LineFrom(spans ...Span) Line { return Line{Spans: spans} }
-
-// LineStyled returns a line of text in style: the style is the line's, and the spans are raw.
+// LineStyled returns a line of text in style, one span per line of text.
 func LineStyled(text string, style Style) Line {
-	return Line{Spans: lineSpans(text), Style: style}
-}
-
-// lineSpans gives one raw span per line of text, so newlines are dropped and the lines are
-// drawn one after another.
-func lineSpans(text string) []Span {
-	var spans []Span
+	var spans Line
 	for _, piece := range splitLines(text) {
-		spans = append(spans, Raw(piece))
+		spans = append(spans, Styled(piece, style))
 	}
 	return spans
 }

@@ -103,14 +103,14 @@ func pickLoop(t *uv.Terminal, title string, lines []string) (int, bool, error) {
 		}
 		selected = min(selected, max(len(shown)-1, 0))
 		err := term.Draw(func(buf *Buffer) {
-			area := buf.Area
+			area := bounds(buf)
 			var heading string
 			if filter == "" {
 				heading = fmt.Sprintf(" %s  (type to filter, ↑/↓ move, Enter open, Esc quit)", title)
 			} else {
 				heading = fmt.Sprintf(" %d/%d · filter: %s█", len(shown), len(lines), filter)
 			}
-			buf.SetLine(0, 0, LineStyled(heading, Style{}.Add(Bold)), area.Width)
+			setLine(buf, 0, 0, LineStyled(heading, Style{}.Add(Bold)), area.Width)
 			rows := int(satSub16(area.Height, 1))
 			first := max(selected-max(rows-1, 0), 0)
 			for row := 0; row < rows && first+row < len(shown); row++ {
@@ -121,7 +121,7 @@ func pickLoop(t *uv.Terminal, title string, lines []string) (int, bool, error) {
 				}
 				rowArea := NewRect(0, 1+uint16(row), area.Width, 1)
 				clearArea(buf, rowArea, style)
-				buf.SetLine(1, rowArea.Y, LineStyled(lines[shown[place]], style), satSub16(area.Width, 1))
+				setLine(buf, 1, rowArea.Y, LineStyled(lines[shown[place]], style), satSub16(area.Width, 1))
 			}
 		})
 		if err != nil {

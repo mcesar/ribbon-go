@@ -72,7 +72,7 @@ func drawList(buf *Buffer, area Rect, theme *Theme, maxWidth uint16, size int, t
 	box := centeredBox(area, maxWidth, uint16(size)+2, 3)
 	frame := overlayFrame(theme)
 	clearArea(buf, box, frame)
-	buf.SetLine(box.X, box.Y, title(frame.Add(Bold)), box.Width)
+	setLine(buf, box.X, box.Y, title(frame.Add(Bold)), box.Width)
 	rows := int(box.Height - 2)
 	first := max(selected-max(rows-1, 0), 0)
 	for index := first; index < count && index < first+rows; index++ {
@@ -82,7 +82,7 @@ func drawList(buf *Buffer, area Rect, theme *Theme, maxWidth uint16, size int, t
 		}
 		rowArea := NewRect(box.X, box.Y+1+uint16(index-first), box.Width, 1)
 		clearArea(buf, rowArea, style)
-		buf.SetLine(box.X, rowArea.Y, row(index, style, box.Width), box.Width)
+		setLine(buf, box.X, rowArea.Y, row(index, style, box.Width), box.Width)
 	}
 }
 
@@ -124,13 +124,13 @@ func drawDefinition(buf *Buffer, area Rect, app *App, view *DefinitionView) {
 	if len(view.results) > 1 {
 		count = fmt.Sprintf("   %d/%d", view.current+1, len(view.results))
 	}
-	title := LineFrom(
+	title := Line{
 		Styled(" "+view.name, bold),
 		Styled(fmt.Sprintf("   %s:%d", definition.Path, definition.Line), frame),
 		Styled(count, bold),
 		Styled(fmt.Sprintf("   (%s)", view.source), frame.WithFg(theme.muted())),
-	)
-	buf.SetLine(rect.X, rect.Y, title, rect.Width)
+	}
+	setLine(buf, rect.X, rect.Y, title, rect.Width)
 
 	changed, inDiff := definitionInDiff(app, view.oldSide, definition)
 	var info []Span
@@ -158,7 +158,7 @@ func drawDefinition(buf *Buffer, area Rect, app *App, view *DefinitionView) {
 		lead = " · "
 	}
 	info = append(info, Styled(lead+last, frame.WithFg(theme.muted())))
-	buf.SetLine(rect.X, rect.Y+1, LineFrom(info...), rect.Width)
+	setLine(buf, rect.X, rect.Y+1, info, rect.Width)
 
 	rows := int(satSub16(rect.Height, definitionHeader+1))
 	lastNumber := definition.First + len(definition.Lines) - 1
@@ -181,7 +181,7 @@ func drawDefinition(buf *Buffer, area Rect, app *App, view *DefinitionView) {
 		}
 		spans := append([]Span{Styled(" "+padLeft(strconv.Itoa(number), numberWidth)+"  ", numberStyle)},
 			styledTokens(view.tokens[index], nil, frame, nil, theme)...)
-		buf.SetLine(rect.X, y, LineFrom(spans...), rect.Width)
+		setLine(buf, rect.X, y, spans, rect.Width)
 	}
 	var keys []string
 	if len(view.results) > 1 {
@@ -201,7 +201,7 @@ func drawDefinition(buf *Buffer, area Rect, app *App, view *DefinitionView) {
 	}
 	keys = append(keys, "Esc close")
 	footer := " " + strings.Join(keys, "   ")
-	buf.SetLine(rect.X, rect.Y+rect.Height-1, LineStyled(footer, frame.WithFg(theme.muted())), rect.Width)
+	setLine(buf, rect.X, rect.Y+rect.Height-1, LineStyled(footer, frame.WithFg(theme.muted())), rect.Width)
 }
 
 // drawHelp draws the key list.
@@ -215,9 +215,9 @@ func drawHelp(buf *Buffer, area Rect, app *App, first int) {
 	if app.helpFilter != "" {
 		title = fmt.Sprintf(" keys  filter: %s█   (Esc clears)", app.helpFilter)
 	}
-	buf.SetLine(x, y, LineStyled(title, frame.Add(Bold)), width)
+	setLine(buf, x, y, LineStyled(title, frame.Add(Bold)), width)
 	if len(rows) == 0 {
-		buf.SetLine(x, y+1, LineStyled("  no key matches", frame.WithFg(app.theme.muted())), width)
+		setLine(buf, x, y+1, LineStyled("  no key matches", frame.WithFg(app.theme.muted())), width)
 		return
 	}
 	shown := int(height - 2)
@@ -237,12 +237,12 @@ func drawHelp(buf *Buffer, area Rect, app *App, first int) {
 		if !r.HasKey {
 			line = LineStyled(" "+r.Text, frame.WithFg(app.theme.changeColor(false)).Add(Bold))
 		} else {
-			line = LineFrom(
+			line = Line{
 				Styled("   "+padRight(r.Key, keyWidth)+"  ", frame.Add(Bold)),
 				Styled(r.Text, frame),
-			)
+			}
 		}
-		buf.SetLine(x, y+1+uint16(row), line, width)
+		setLine(buf, x, y+1+uint16(row), line, width)
 	}
 }
 
@@ -267,23 +267,23 @@ func drawPicker(buf *Buffer, area Rect, app *App, selected int) {
 	}
 	head := " " + counted + " " + noun + "  "
 	title := func(bold Style) Line {
-		return LineFrom(
+		return Line{
 			Styled(head, bold),
 			Styled(fmt.Sprintf("%d %s  ", changes, plural(changes, "change")), bold.WithFg(theme.muted())),
 			Styled(fmt.Sprintf("+%d ", added), bold.WithFg(theme.changeColor(false))),
 			Styled(fmt.Sprintf("-%d", removed), bold.WithFg(theme.changeColor(true))),
 			Styled(tail, bold),
-		)
+		}
 	}
 	drawList(buf, area, theme, 110, count, title, len(shown), selected, func(place int, style Style, width uint16) Line {
 		file := app.files[shown[place]]
 		changes := len(file.diff.Model.Blocks)
-		return LineFrom(
+		return Line{
 			Styled(" "+padLeft(strconv.Itoa(changes), 3)+" "+padRight(plural(changes, "change"), 8), style.WithFg(theme.muted())),
 			Styled(padLeft(fmt.Sprintf("+%d", file.added), 5)+" ", style.WithFg(theme.changeColor(false))),
 			Styled(padLeft(fmt.Sprintf("-%d", file.removed), 5)+"  ", style.WithFg(theme.changeColor(true))),
 			Styled(fitPath(file.diff.NewName, int(satSub16(width, 27))), style),
-		)
+		}
 	})
 }
 

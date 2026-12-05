@@ -158,7 +158,7 @@ func NewTerminal(t *uv.Terminal) (*Terminal, error) {
 	if os.Getenv("NO_COLOR") != "" {
 		s.SetColorProfile(colorprofile.Ascii)
 	}
-	tm := &Terminal{tty: t, screen: s, buf: NewBuffer(Rect{})}
+	tm := &Terminal{tty: t, screen: s, buf: uv.NewBuffer(0, 0)}
 	_, err := tm.Autoresize()
 	return tm, err
 }
@@ -175,11 +175,10 @@ func (t *Terminal) Autoresize() (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	area := Rect{Width: w, Height: h}
-	if area == t.buf.Area {
+	if int(w) == t.buf.Width() && int(h) == t.buf.Height() {
 		return false, nil
 	}
-	t.buf.Resize(area)
+	t.buf.Resize(int(w), int(h))
 	t.screen.Resize(int(w), int(h))
 	return true, nil
 }
@@ -187,7 +186,7 @@ func (t *Terminal) Autoresize() (bool, error) {
 // Redraw makes the next frame draw every cell, as after an editor used the screen.
 func (t *Terminal) Redraw() {
 	w, h, _ := t.Size()
-	t.buf.Resize(Rect{Width: w, Height: h})
+	t.buf.Resize(int(w), int(h))
 	t.screen.Resize(int(w), int(h))
 }
 
@@ -196,12 +195,11 @@ func (t *Terminal) Draw(render func(buf *Buffer)) error {
 	if _, err := t.Autoresize(); err != nil {
 		return err
 	}
-	t.buf.Reset()
+	t.buf.Clear()
 	render(t.buf)
-	area := t.buf.Area
-	for y := range int(area.Height) {
-		for x := 0; x < int(area.Width); {
-			cell := &t.buf.Content[y*int(area.Width)+x]
+	for y := range t.buf.Height() {
+		for x := 0; x < t.buf.Width(); {
+			cell := t.buf.CellAt(x, y)
 			t.screen.SetCell(x, y, cell)
 			x += max(cell.Width, 1)
 		}

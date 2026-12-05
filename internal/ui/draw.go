@@ -42,7 +42,7 @@ func paintColumns(buf *Buffer, codeX, codeWidth, y uint16, hscroll, from, to int
 	from = max(from-hscroll, 0)
 	to = min(max(to-hscroll, 0), int(codeWidth))
 	for x := from; x < to; x++ {
-		if cell := buf.Cell(codeX+uint16(x), y); cell != nil {
+		if cell := cellAt(buf, codeX+uint16(x), y); cell != nil {
 			paint(cell)
 		}
 	}
@@ -104,7 +104,7 @@ func drawSide(buf *Buffer, area Rect, top int, app *App, oldSide bool) {
 			style := theme.base().WithFg(theme.muted()).Add(Italic)
 			clearArea(buf, rowArea, style)
 			label := fmt.Sprintf("⋯ %d unchanged lines (z or click to show)", r.B)
-			buf.SetLine(codeX, y, LineStyled(label, style), codeWidth)
+			setLine(buf, codeX, y, LineStyled(label, style), codeWidth)
 		default:
 			drawLineRow(buf, rowArea, at, r, app, oldSide, codeX, codeWidth, numberX)
 		}
@@ -200,7 +200,7 @@ func drawLineRow(buf *Buffer, rowArea Rect, at int, r Row, app *App, paneOldSide
 		if part != 0 {
 			number = strings.Repeat(" ", int(numberWidth))
 		}
-		buf.SetLine(numberX, y, LineStyled(number, numberStyle), numberWidth)
+		setLine(buf, numberX, y, LineStyled(number, numberStyle), numberWidth)
 	}
 	lineTokens := highlight.Tokens{{Paint: highlight.Plain, Text: lines[index]}}
 	if index < len(tokens) {
@@ -216,7 +216,7 @@ func drawLineRow(buf *Buffer, rowArea Rect, at int, r Row, app *App, paneOldSide
 		change = &changeStyle{color: numberColor, tints: tints, wholeLine: len(words) == 0}
 	}
 	spans := skipColumns(styledTokens(lineTokens, words, rowStyle, change, theme), skip)
-	buf.SetLine(codeX, y, LineFrom(spans...), codeWidth)
+	setLine(buf, codeX, y, spans, codeWidth)
 	line := lines[index]
 	paint := func(from, to int, paint func(*uv.Cell)) {
 		paintColumns(buf, codeX, codeWidth, y, skip, from, to, paint)
@@ -317,7 +317,7 @@ func drawNoteRow(buf *Buffer, area Rect, codeX uint16, app *App, index, part int
 			spans = append(spans, Styled(" · no Claude session is listening (ribbon wait)", panel.WithFg(theme.muted())))
 		}
 	}
-	buf.SetLine(codeX, area.Y, LineFrom(spans...), satSub16(area.Width, codeX-area.X))
+	setLine(buf, codeX, area.Y, spans, satSub16(area.Width, codeX-area.X))
 }
 
 // drawFileTitle draws one side of a file's title row: its path and its line count on that
@@ -341,13 +341,10 @@ func drawFileTitle(buf *Buffer, area Rect, app *App, index int, oldSide bool, se
 	if selected {
 		pathStyle = theme.fileTitle().Add(Reversed)
 	}
-	spans := []Span{
-		Raw(" "),
-		Styled(fitPath(name, room), pathStyle),
-		Raw(" "),
+	setLine(buf, area.X+1, area.Y, Line{
+		Styled(fitPath(name, room), pathStyle), Styled(" ", theme.panel()),
 		Styled(counts, theme.panel().WithFg(theme.changeColor(oldSide))),
-	}
-	buf.SetLine(area.X, area.Y, LineFrom(spans...), area.Width)
+	}, satSub16(area.Width, 1))
 }
 
 // skipColumns drops the first `columns` terminal columns of a styled line, for horizontal
@@ -418,7 +415,7 @@ func styledTokens(tokens highlight.Tokens, changed []edits.Range, row Style, cha
 			}
 			absolute := start + cuts[i]
 			inWord := slices.ContainsFunc(changed, func(r edits.Range) bool { return r.Start <= absolute && absolute < r.End })
-			style := row.Patch(theme.tokenStyle(token.Paint))
+			style := theme.tokenStyle(row, token.Paint)
 			if change != nil {
 				switch {
 				case change.tints != nil && inWord:
@@ -465,7 +462,7 @@ func drawRibbons(buf *Buffer, area Rect, blocks []model.Block, emphasis []ribbon
 			if half.Top == nil && half.Bottom == nil {
 				continue
 			}
-			if cell := buf.Cell(area.X+uint16(col), area.Y+uint16(row)); cell != nil {
+			if cell := cellAt(buf, area.X+uint16(col), area.Y+uint16(row)); cell != nil {
 				put(cell, "▀", Style{}.WithFg(color(half.Top)).WithBg(color(half.Bottom)))
 			}
 		}
@@ -482,15 +479,11 @@ func fitPath(path string, w int) string {
 	return "…" + string(runes[count-(w-1):])
 }
 
-// clearArea blanks a rectangle: setting styles alone would keep the old characters.
+// clearArea blanks a rectangle in style.
 func clearArea(buf *Buffer, area Rect, style Style) {
-	for y := area.Y; y < area.Y+area.Height; y++ {
-		for x := area.X; x < area.X+area.Width; x++ {
-			if cell := buf.Cell(x, y); cell != nil {
-				put(cell, " ", style)
-			}
-		}
-	}
+	blank := uv.Cell{Content: " ", Width: 1}
+	style.apply(&blank)
+	buf.FillArea(&blank, area.uv())
 }
 
 func drawStatus(buf *Buffer, area Rect, app *App, file int) {
@@ -541,14 +534,14 @@ func drawStatus(buf *Buffer, area Rect, app *App, file int) {
 		message = fmt.Sprintf(" match %d/%d   /%s   n/N next/previous  Esc clear search  K keys", found.Current+1, len(found.Matches), found.Query)
 	}
 	if message != "" {
-		buf.SetLine(area.X, area.Y, LineStyled(message, style), area.Width)
+		setLine(buf, area.X, area.Y, LineStyled(message, style), area.Width)
 		return
 	}
 	var spans []Span
 	for _, s := range status.Fit(app.statusPieces(file, style), int(area.Width), style) {
 		spans = append(spans, Styled(s.Content, s.Style))
 	}
-	buf.SetLine(area.X, area.Y, LineFrom(spans...), area.Width)
+	setLine(buf, area.X, area.Y, spans, area.Width)
 }
 
 // cellPixels is the size of a cell in pixels, from the terminal, or 10x20 when unknown.

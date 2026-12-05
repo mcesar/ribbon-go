@@ -18,6 +18,11 @@ Usage (run with: env -u PYTHONPATH parity/.venv/bin/python parity/run.py ...):
     run.py --syntax-lenient    compare foreground colors only outside syntax-colored code, and
                                report syntax color mismatches as a percentage. Go colors code
                                with chroma, not syntect, so this is the normal mode for Go
+    run.py --style-lenient     tolerate cells that differ only in style: attributes (bold,
+                               italic...) freely, colors on under 3% of a screen, and no row may
+                               lose or gain a background or reverse video across half its width;
+                               text, cursor, modes, images and files still compare exactly. Go
+                               draws with ultraviolet styles, so this is also normal for Go
     run.py --ribbons-strict    compare the ribbon column exactly; by default half-block ribbon cells
                                may differ in color and at their edges, and kitty image pixels by
                                up to 40 levels, because Go uses another rasterizer
@@ -823,6 +828,40 @@ def cell_diffs(shot_r, shot_g, masks, loose_ribbons=False):
     return diffs
 
 
+def style_split(diffs, shot, options, label):
+    """With --style-lenient: (diffs that still count, problems). A cell that differs only in
+    style is tolerated, unless more than STYLE_SHARE of the screen differs in color, or one row
+    differs in background or reverse video across more than half its width (a lost highlight). Tolerated cells come
+    back as a problem marked "style_only", which does not fail the scenario."""
+    if not options.style_lenient:
+        return diffs, []
+    style = [d for d in diffs if d[2] and d[3] and d[2][0] == d[3][0]]
+    rest = [d for d in diffs if not (d[2] and d[3] and d[2][0] == d[3][0])]
+    if not style:
+        return rest, []
+    rows = shot["cells"]
+    total = sum(len(r) for r in rows) or 1
+    width = max((len(r) for r in rows), default=1)
+    # Bold, italic and the like may differ freely. Colors may differ on a few cells. A highlight
+    # is a background or reverse video: losing one along a row still fails.
+    colored = 0
+    per_row = {}
+    for y, _, ca, cb in style:
+        fa, fb = cell_fields(ca), cell_fields(cb)
+        colored += fa["fg"] != fb["fg"] or fa["bg"] != fb["bg"] or fa["reverse"] != fb["reverse"]
+        if fa["bg"] != fb["bg"] or fa["reverse"] != fb["reverse"]:
+            per_row[y] = per_row.get(y, 0) + 1
+    wide = [y for y, n in per_row.items() if n > width // 2]
+    y, x, ca, cb = style[0]
+    what = f"{label}: {len(style)} cells differ in style only ({100 * len(style) / total:.1f}%), first row {y} col {x}: rust {describe_cell(ca)} | go {describe_cell(cb)}"
+    if colored > STYLE_SHARE * total or wide:
+        return rest + style, []
+    return rest, [{"what": what, "style_only": True}]
+
+
+STYLE_SHARE = 0.03
+
+
 def describe_cell(cell):
     if cell is None:
         return "(none)"
@@ -877,11 +916,10 @@ def kinds(images):
 
 def compare_snapshot(index, a, b, masks, options):
     """A list of difference descriptions for one screen."""
-    problems = []
     step = a.get("step")
     label = f"screen {index} (" + ("at start" if step == "start" else "after exit" if step == "exit" else f"after step {step}") + ")"
     loose = not options.ribbons_strict
-    diffs = cell_diffs(a, b, masks, loose)
+    diffs, problems = style_split(cell_diffs(a, b, masks, loose), a, options, label)
     if loose:
         # Edge cells may come and go, but the ribbons must still be there in about the same amount.
         na, nb = count_half_blocks(a["cells"]), count_half_blocks(b["cells"])
@@ -895,8 +933,12 @@ def compare_snapshot(index, a, b, masks, options):
         row_g = row_text(b["cells"][y]) if y < len(b["cells"]) else ""
         only_fg = all(ca and cb and ca[0] == cb[0] and ca[2:3] == cb[2:3] and ca[5:] == cb[5:] and ca[3] == cb[3]
                       for _, _, ca, cb in diffs)
+        counts = {}
+        for d in diffs:
+            counts[d[0]] = counts.get(d[0], 0) + 1
+        rows = ", ".join(f"{r}:{n}" for r, n in sorted(counts.items())[:12])
         problems.append({
-            "what": f"{label}: {len(diffs)} cells differ, first on row {y}: {detail}",
+            "what": f"{label}: {len(diffs)} cells differ (rows {rows}), first on row {y}: {detail}",
             "rust_row": row_r, "go_row": row_g, "row": y, "cells": len(diffs), "only_fg_italic": only_fg,
         })
     if a["cursor"] != b["cursor"] and not (a["cursor"][2] and b["cursor"][2]):
@@ -982,6 +1024,8 @@ def syntax_split(scenario, rh, gh, rn, gn, options):
                 mismatches += 1
             else:
                 rest.append((y, x, ca, cb))
+        rest, tolerated = style_split(rest, a_n, options, f"screen {index} with syntax colors")
+        problems += tolerated
         if rest:
             y = rest[0][0]
             detail = "; ".join(f"col {x}: rust {describe_cell(ca)} | go {describe_cell(cb)}" for yy, x, ca, cb in rest if yy == y)
@@ -1027,16 +1071,22 @@ def evaluate(job):
     bindir = os.path.join(options.base, "bin")
     fixture_base = os.path.join(options.base, "fixtures")
     result = {"name": scenario["name"], "area": scenario["area"], "problems": [], "syntax_cells": 0, "syntax_mismatches": 0,
-              "known": scenario.get("known")}
+              "known": scenario.get("known"), "style": []}
+
+    def take(problems):
+        result["style"] += [p["what"] for p in problems if p.get("style_only")]
+        return [p for p in problems if not p.get("style_only")]
+
     try:
         tui = scenario.get("kind", "tui") == "tui"
         if options.syntax_lenient and tui:
             rh = run_one(scenario, options.rust_bin, fixture_base, work, bindir, syntax_off=True)
             gh = run_one(scenario, options.go_bin, fixture_base, work, bindir, syntax_off=True)
-            result["problems"] += compare_runs(scenario, rh, gh, options)
+            result["problems"] += take(compare_runs(scenario, rh, gh, options))
             rn = run_one(scenario, options.rust_bin, fixture_base, work, bindir)
             gn = run_one(scenario, options.go_bin, fixture_base, work, bindir)
             problems, cells, mismatches = syntax_split(scenario, rh, gh, rn, gn, options)
+            problems = take(problems)
             if not result["problems"]:
                 result["problems"] += problems
             result["syntax_cells"], result["syntax_mismatches"] = cells, mismatches
@@ -1044,7 +1094,7 @@ def evaluate(job):
         else:
             reference = run_one(scenario, options.rust_bin, fixture_base, work, bindir)
             other = run_one(scenario, options.go_bin, fixture_base, work, bindir)
-            result["problems"] += compare_runs(scenario, reference, other, options)
+            result["problems"] += take(compare_runs(scenario, reference, other, options))
         result["noop_steps"] = noop_steps(scenario, reference)
         missing = check_expectations(scenario, reference)
         if missing:
@@ -1100,6 +1150,7 @@ def main():
     parser.add_argument("--only", action="append", default=[])
     parser.add_argument("--show")
     parser.add_argument("--syntax-lenient", action="store_true")
+    parser.add_argument("--style-lenient", action="store_true")
     parser.add_argument("--rust-bin", default=DEFAULT_RUST)
     parser.add_argument("--go-bin", default=DEFAULT_GO)
     parser.add_argument("--no-build", action="store_true")
@@ -1187,6 +1238,7 @@ def main():
                     "rust_row": r["problems"][0].get("rust_row"), "go_row": r["problems"][0].get("go_row"),
                     "only_fg_italic": r["problems"][0].get("only_fg_italic", False),
                     "differences": len(r["problems"])} for r in failed],
+        "style_tolerated": {r["name"]: r["style"][0] for r in results if r.get("style")},
         "rust_bin": options.rust_bin,
         "go_bin": options.go_bin,
         "seconds": round(time.time() - started, 1),

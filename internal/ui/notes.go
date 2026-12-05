@@ -16,8 +16,6 @@ import (
 	"ribbon/internal/model"
 	"ribbon/internal/notes"
 	"ribbon/internal/tour"
-
-	"github.com/clipperhouse/displaywidth"
 )
 
 // drawNoteList draws a centered list of every note; the selected one is highlighted.
@@ -95,7 +93,7 @@ func drawNoteEditor(buf *Buffer, area Rect, app *App, draft *Draft) {
 	if draft.question {
 		what = "question"
 	}
-	renderBorderedBlock(buf, editor, frame.WithFg(Yellow),
+	drawBorder(buf, editor, frame.WithFg(Yellow),
 		LineStyled(fmt.Sprintf(" %s on %s:%s%s ", what, draft.path, lines, side), frame.Add(Bold)),
 		LineStyled(fmt.Sprintf(" Enter save · Shift-Enter new line%s · Esc cancel ", post), frame.WithFg(app.theme.muted())))
 	cursorRow, cursorColumn := draft.text.CursorPlace(columns)
@@ -104,18 +102,18 @@ func drawNoteEditor(buf *Buffer, area Rect, app *App, draft *Draft) {
 	x := editor.X + 2
 	for i := first; i < len(rows) && i < first+visible; i++ {
 		y := editor.Y + 1 + uint16(i-first)
-		buf.SetLine(x, y, LineStyled(draft.text.RowText(rows[i]), frame), uint16(columns))
+		setLine(buf, x, y, LineStyled(draft.text.RowText(rows[i]), frame), uint16(columns))
 	}
 	if draft.text.IsBlank() && cursorRow == 0 {
 		hint := "What should change here?"
 		if draft.question {
 			hint = "What do you want to know? The session that wrote this code answers."
 		}
-		buf.SetLine(x+1, editor.Y+1, LineStyled(hint, frame.WithFg(app.theme.muted()).Add(Italic)), uint16(columns)-1)
+		setLine(buf, x+1, editor.Y+1, LineStyled(hint, frame.WithFg(app.theme.muted()).Add(Italic)), uint16(columns)-1)
 	}
 	// The cursor: the cell under it reversed.
 	cx, cy := x+uint16(min(cursorColumn, columns)), editor.Y+1+uint16(cursorRow-first)
-	if cell := buf.Cell(cx, cy); cell != nil {
+	if cell := cellAt(buf, cx, cy); cell != nil {
 		if strings.TrimSpace(cell.Content) == "" {
 			cell.Content, cell.Width = " ", 1
 		}
@@ -123,121 +121,19 @@ func drawNoteEditor(buf *Buffer, area Rect, app *App, draft *Draft) {
 	}
 }
 
-// renderBorderedBlock draws a box with a border style, one title at the top and one at the
-// bottom (both left-aligned). The inside keeps its cells.
-func renderBorderedBlock(buf *Buffer, area Rect, borderStyle Style, top, bottom Line) {
-	area = area.Intersection(buf.Area)
+// drawBorder draws a box line around area in style, with a left-aligned title at the top and
+// one at the bottom. The inside keeps its cells.
+func drawBorder(buf *Buffer, area Rect, style Style, top, bottom Line) {
+	area = area.Intersection(bounds(buf))
 	if area.IsEmpty() {
 		return
 	}
-	left, upper := area.X, area.Y
-	right := satSub16(area.Right(), 1)
-	lower := satSub16(area.Bottom(), 1)
-	// The sides are not inset: the corners go on top.
-	for y := upper; y <= lower; y++ {
-		put(buf.At(left, y), "│", borderStyle)
-		put(buf.At(right, y), "│", borderStyle)
-	}
-	for x := left; x <= right; x++ {
-		put(buf.At(x, upper), "─", borderStyle)
-		put(buf.At(x, lower), "─", borderStyle)
-	}
-	put(buf.At(right, lower), "┘", borderStyle)
-	put(buf.At(right, upper), "┐", borderStyle)
-	put(buf.At(left, lower), "└", borderStyle)
-	put(buf.At(left, upper), "┌", borderStyle)
-	for i, title := range []Line{top, bottom} {
-		// The titles go on one row inside the left and right borders.
-		titles := Rect{X: satAdd16(area.X, 1), Y: upper, Width: satSub16(area.Width, 2), Height: 1}
-		if i == 1 {
-			titles.Y = lower
-		}
-		if titles.IsEmpty() {
-			continue
-		}
-		titles.Width = min(lineWidth(title), titles.Width)
-		renderLine(buf, titles, title)
-	}
-}
-
-// spanWidth is the width of a span in columns, up to the largest uint16.
-func spanWidth(span Span) uint16 {
-	return uint16(min(displaywidth.String(span.Content), 0xffff))
-}
-
-// lineWidth is the width of a line in columns, up to the largest uint16.
-func lineWidth(line Line) uint16 {
-	w := 0
-	for _, span := range line.Spans {
-		w += displaywidth.String(span.Content)
-	}
-	return uint16(min(w, 0xffff))
-}
-
-// renderLine draws a line left-aligned, its right side cut by the area.
-func renderLine(buf *Buffer, area Rect, line Line) {
-	area = area.Intersection(buf.Area)
-	if area.IsEmpty() {
-		return
-	}
-	area.Height = 1
-	if lineWidth(line) == 0 {
-		return
-	}
-	buf.SetStyle(area, line.Style)
-	for _, span := range line.Spans {
-		w := spanWidth(span)
-		// Spans with no width are left out.
-		if w == 0 {
-			continue
-		}
-		if area.IsEmpty() {
-			break
-		}
-		renderSpan(buf, area, span)
-		area.X = satAdd16(area.X, w)
-		area.Width = satSub16(area.Width, w)
-	}
-}
-
-// renderSpan draws a span from the left of the area, cut at its right side.
-func renderSpan(buf *Buffer, area Rect, span Span) {
-	area = area.Intersection(buf.Area)
-	if area.IsEmpty() {
-		return
-	}
-	x, y := area.X, area.Y
-	i := 0
-	for _, symbol := range splitGraphemes(span.Content) {
-		if containsControl(symbol) {
-			continue
-		}
-		w := uint16(cellWidth(symbol))
-		next := satAdd16(x, w)
-		if next > area.Right() {
-			break
-		}
-		switch {
-		case i == 0:
-			put(buf.At(x, y), symbol, span.Style)
-		case x == area.X:
-			appendSymbol(buf.At(x, y), symbol, span.Style)
-		case w == 0:
-			appendSymbol(buf.At(x-1, y), symbol, span.Style)
-		default:
-			put(buf.At(x, y), symbol, span.Style)
-		}
-		for hidden := x + 1; hidden < next; hidden++ {
-			*buf.At(hidden, y) = uv.EmptyCell
-		}
-		x = next
-		i++
-	}
-}
-
-// appendSymbol adds s to the cell's text, in style.
-func appendSymbol(c *uv.Cell, s string, style Style) {
-	put(c, c.Content+s, style)
+	var cell uv.Cell
+	style.apply(&cell)
+	border := uv.NormalBorder().Style(cell.Style)
+	border.Draw(screen{buf}, area.uv())
+	setLine(buf, area.X+1, area.Y, top, satSub16(area.Width, 2))
+	setLine(buf, area.X+1, area.Bottom()-1, bottom, satSub16(area.Width, 2))
 }
 
 // loadNotes reads both notes files. A file that can't be read keeps the notes on screen and
