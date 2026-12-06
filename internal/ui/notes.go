@@ -91,7 +91,10 @@ func drawNoteEditor(buf *Buffer, area Rect, app *App, draft *Draft) {
 		post = " · Ctrl-P post now"
 	}
 	what := "note"
-	if draft.question {
+	switch {
+	case draft.followUp != "":
+		what = "follow-up"
+	case draft.question:
 		what = "question"
 	}
 	drawBorder(buf, editor, frame.WithFg(Yellow),
@@ -107,7 +110,10 @@ func drawNoteEditor(buf *Buffer, area Rect, app *App, draft *Draft) {
 	}
 	if draft.text.IsBlank() && cursorRow == 0 {
 		hint := "What should change here?"
-		if draft.question {
+		switch {
+		case draft.followUp != "":
+			hint = "Ask more. The same session answers in the thread."
+		case draft.question:
 			hint = "What do you want to know? The session that wrote this code answers."
 		}
 		setLine(buf, x+1, editor.Y+1, LineStyled(hint, frame.WithFg(app.theme.muted()).Add(Italic)), uint16(columns)-1)
@@ -173,6 +179,9 @@ func (a *App) loadTour() {
 		a.tourStop = nil
 	case err != nil:
 		a.say(err.Error())
+	case a.tour != nil && sameStops(a.tour, loaded):
+		// The same stops with new line ranges (the code above them moved): keep the place.
+		a.tour = loaded
 	default:
 		if a.tour == nil || !tourEqual(a.tour, loaded) {
 			if a.tour != nil || len(loaded.Stops) > 0 {
@@ -184,6 +193,16 @@ func (a *App) loadTour() {
 	}
 }
 
+// sameStops says whether two tours have the same title and stops, but for their line ranges.
+func sameStops(x, y *tour.Tour) bool {
+	if (x.Title == nil) != (y.Title == nil) || (x.Title != nil && *x.Title != *y.Title) {
+		return false
+	}
+	return slices.EqualFunc(x.Stops, y.Stops, func(a, b tour.Stop) bool {
+		return a.Path == b.Path && a.OldSide == b.OldSide && a.Text == b.Text
+	})
+}
+
 // tourEqual is PartialEq for tours.
 func tourEqual(x, y *tour.Tour) bool {
 	if (x.Title == nil) != (y.Title == nil) || (x.Title != nil && *x.Title != *y.Title) {
@@ -192,8 +211,8 @@ func tourEqual(x, y *tour.Tour) bool {
 	return slices.Equal(x.Stops, y.Stops)
 }
 
-// stepTour is `t` and `T`: the next or previous stop of the tour, its lines selected and its
-// text under them.
+// stepTour is `t` and `T`: the next or previous stop of the tour, its lines and its text framed
+// in yellow.
 func (a *App) stepTour(forward bool) {
 	if a.tour == nil {
 		a.say("no tour: ask Claude for one (it writes .ribbon/tour.json)")
@@ -235,7 +254,7 @@ func (a *App) stepTour(forward bool) {
 	a.addLabels()
 	a.rebuild(a.stream.wrap)
 	if err == nil {
-		err = a.selectLines(file, stop.OldSide, stop.Range[0], last)
+		err = a.showLines(file, stop.OldSide, stop.Range[0], last)
 	}
 	if err == nil {
 		title := ""
@@ -262,12 +281,22 @@ func (a *App) addLabels() {
 			if summary == "" {
 				summary = "(no text)"
 			}
+			// The line above the stop's lines goes under the line before them.
+			if above := stop.Range[0] - 1; above >= 1 {
+				a.notes = append(a.notes, notes.Note{
+					Path:    stop.Path,
+					OldSide: stop.OldSide,
+					Range:   [2]int{above, above},
+					Kind:    notes.KindTourTop,
+				})
+			}
 			a.notes = append(a.notes, notes.Note{
 				Path:    stop.Path,
 				OldSide: stop.OldSide,
 				Range:   stop.Range,
 				Summary: summary,
 				Author:  fmt.Sprintf("tour %d/%d", index+1, len(a.tour.Stops)),
+				Kind:    notes.KindTour,
 			})
 		}
 	}
@@ -514,6 +543,15 @@ func (a *App) startNote() { a.startDraft(false) }
 
 // startDraft: `a` writes a note; `?` asks a question.
 func (a *App) startDraft(question bool) {
+	// `?` with nothing selected, on an answered question or explain request picked with } / {:
+	// a follow-up in its thread.
+	if question && a.selection == nil && a.pickedNote != nil && *a.pickedNote < a.labelStart && a.noteOnScreen(*a.pickedNote) {
+		if note := &a.notes[*a.pickedNote]; note.IsAsk() && note.Editable && note.ID != "" && (note.Reply != "" || len(note.Thread) > 0) {
+			a.noteDraft = &Draft{path: note.Path, oldSide: note.OldSide, rng: note.Range, question: true, followUp: note.ID}
+			writeOut(keysTyping)
+			return
+		}
+	}
 	draft, ok := a.draftTarget()
 	if !ok {
 		a.say("select lines, or scroll to a change, to add a note")
@@ -541,6 +579,8 @@ func (a *App) draftTarget() (*Draft, bool) {
 			i := slices.IndexFunc(lines, func(m lineRef) bool { return m.isOld == l.isOld && m.file == l.file })
 			file, oldSide, first, last, ok = l.file, l.isOld, lines[i].line, l.line, true
 		}
+	} else if f, side, from, to, found := a.tourLines(); found {
+		file, oldSide, first, last, ok = f, side, from, to, true
 	} else if f, line, found := a.focus(); found {
 		file, oldSide, first, last, ok = f, false, line, line, true
 	}
@@ -632,6 +672,10 @@ func (a *App) saveDraft(postNow bool) {
 		return
 	}
 	a.noteDraft = nil
+	if draft.followUp != "" {
+		a.saveFollowUp(draft)
+		return
+	}
 	note := notes.Note{
 		ID:       notes.NewID(),
 		Path:     draft.path,
@@ -661,6 +705,29 @@ func (a *App) saveDraft(postNow bool) {
 	if a.pickedNote != nil && postNow {
 		a.postNow(*a.pickedNote)
 	}
+}
+
+// saveFollowUp adds the draft to its note's thread.
+func (a *App) saveFollowUp(draft *Draft) {
+	text := strings.TrimSpace(draft.text.Text())
+	if text == "" {
+		return
+	}
+	if err := notes.FollowUp(a.notesFile, draft.followUp, text); err != nil {
+		a.noteDraft = draft
+		a.say(err.Error())
+		return
+	}
+	a.selection = nil
+	a.loadNotes()
+	a.rebuild(a.stream.wrap)
+	a.pickNoteID(draft.followUp)
+	if a.pickedNote != nil && a.notes[*a.pickedNote].IsExplain() {
+		// Its file opens again once Claude writes it.
+		a.asked[draft.followUp] = true
+	}
+	writeOut(keysTyped)
+	a.say("follow-up saved: the Claude session that runs `ribbon wait` answers it in the thread")
 }
 
 // addNote writes a note to the notes file, shows it, and picks it.
@@ -711,4 +778,42 @@ func (a *App) applyNoteList(key uv.Key, selected int) {
 		a.decide(selected, status, false)
 		a.noteList = new(selected)
 	}
+}
+
+// tourLines is the tour stop on screen, so `a`, `?` and `E` act on it with nothing selected:
+// its file, side, and zero-based first and last lines.
+func (a *App) tourLines() (file int, oldSide bool, first, last int, ok bool) {
+	if a.tour == nil || a.tourStop == nil || *a.tourStop >= len(a.tour.Stops) {
+		return 0, false, 0, 0, false
+	}
+	stop := a.tour.Stops[*a.tourStop]
+	file, err := a.fileNamed(stop.Path, stop.OldSide)
+	if err != nil {
+		return 0, false, 0, 0, false
+	}
+	oldSide = stop.OldSide && !a.browse
+	last = min(stop.Range[1], len(a.files[file].diff.lines(oldSide))) - 1
+	first = stop.Range[0] - 1
+	if first < 0 || first > last {
+		return 0, false, 0, 0, false
+	}
+	// Any of its lines on screen: a long stop is taller than the screen.
+	pane, from, found := a.lineRow(file, oldSide, first)
+	_, to, foundLast := a.lineRow(file, oldSide, last)
+	if !found || !foundLast {
+		return 0, false, 0, 0, false
+	}
+	if top := a.sideTop(pane); to < top || from >= top+a.bodyRows {
+		return 0, false, 0, 0, false
+	}
+	return file, oldSide, first, last, true
+}
+
+// inTourStop says whether a line is one of the lines of the tour stop on screen.
+func (a *App) inTourStop(path string, oldSide bool, index int) bool {
+	if a.tour == nil || a.tourStop == nil || *a.tourStop >= len(a.tour.Stops) {
+		return false
+	}
+	stop := a.tour.Stops[*a.tourStop]
+	return stop.Path == path && (stop.OldSide && !a.browse) == oldSide && stop.Range[0] <= index+1 && index+1 <= stop.Range[1]
 }

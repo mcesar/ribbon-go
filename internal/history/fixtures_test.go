@@ -6,6 +6,7 @@ import (
 	"maps"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"testing"
 	"time"
@@ -15,7 +16,7 @@ import (
 
 // The fixture comes from a Rust program that runs the real history.rs; see
 // internal/notes/testdata/gen. The cases that run git need the ribbon-diff checkout at
-// ~/Code/ribbon-diff (or $RIBBON_DIFF) with the commits it names; without it they are
+// ../ribbon-diff (or $RIBBON_DIFF) with the commits it names; without it they are
 // skipped.
 
 type commitJSON struct {
@@ -59,8 +60,8 @@ func toJSON(b Blame) blameJSON {
 func ribbonDiff(revision string) string {
 	dir := os.Getenv("RIBBON_DIFF")
 	if dir == "" {
-		home, _ := os.UserHomeDir()
-		dir = home + "/Code/ribbon-diff"
+		// The checkout next to this one.
+		dir, _ = filepath.Abs("../../../ribbon-diff")
 	}
 	if exec.Command("git", "-C", dir, "cat-file", "-e", revision+"^{commit}").Run() != nil {
 		return ""

@@ -53,8 +53,28 @@ type Note struct {
 	// repository: ribbon names it when it asks. "" for other notes, or when the path is not
 	// directly in ExplainDir.
 	Artifact string
+	// Thread is the conversation after the first answer (Reply) of a question or an explain
+	// request: follow-ups from the person and Claude's answers, oldest first.
+	Thread []Message
 	// From the notes file, so it can be deleted. Notes from `--agent-context` can't.
 	Editable bool
+}
+
+// Message is one message of a note's thread: Author is "you" or "claude".
+type Message struct {
+	Author string `json:"author"`
+	Text   string `json:"text"`
+}
+
+// FromClaude says whether Claude wrote the message.
+func (m Message) FromClaude() bool { return m.Author == "claude" }
+
+// Waiting is the person's follow-up that has no answer yet, or "".
+func (n *Note) Waiting() string {
+	if len(n.Thread) == 0 || n.Thread[len(n.Thread)-1].FromClaude() {
+		return ""
+	}
+	return n.Thread[len(n.Thread)-1].Text
 }
 
 // IsOpen is true for a note from the person that is not done yet. Claude's own notes explain
@@ -213,6 +233,7 @@ type annotation struct {
 	Kind      string         `json:"kind,omitzero"`
 	Reply     string         `json:"reply,omitzero"`
 	Artifact  string         `json:"artifact,omitzero"`
+	Thread    []Message      `json:"thread,omitzero"`
 	Other     jsontext.Value `json:",embed"`
 }
 
@@ -260,7 +281,10 @@ func Parse(text string, editable bool) ([]Note, error) {
 				Reply:     blank(a.Reply),
 				Kind:      blank(a.Kind),
 				Artifact:  artifactPath(a.Artifact),
-				Editable:  editable,
+				Thread: slices.DeleteFunc(slices.Clone(a.Thread), func(m Message) bool {
+					return blank(m.Text) == ""
+				}),
+				Editable: editable,
 			}
 			// A note with both ranges sits on the new side.
 			switch {
@@ -382,6 +406,27 @@ func SetStatus(path, id, status string) error {
 	})
 }
 
+// FollowUp adds the person's message to a note's thread and opens the note again, so the
+// Claude session that answered it answers again.
+func FollowUp(path, id, text string) error {
+	found := false
+	err := change(path, func(doc *document) {
+		for _, file := range doc.Files {
+			for i := range file.Annotations {
+				if a := &file.Annotations[i]; a.ID == id {
+					a.Thread = append(a.Thread, Message{Author: "you", Text: text})
+					a.Status = "open"
+					found = true
+				}
+			}
+		}
+	})
+	if err == nil && !found {
+		err = fmt.Errorf("no note %s in %s", id, path)
+	}
+	return err
+}
+
 // Remove deletes a note, and a file entry left with no notes.
 func Remove(path, id string) error {
 	return change(path, func(doc *document) {
@@ -434,6 +479,15 @@ const (
 	Summary
 	Rationale
 	Reply
+	// Border is a yellow line that frames a tour stop: under its text, or alone above its lines.
+	Border
+)
+
+// Kinds of the notes ribbon makes for the tour stop on screen: its text, and the line above
+// its lines.
+const (
+	KindTour    = "tour"
+	KindTourTop = "tour-top"
 )
 
 // Wrap breaks text into rows of at most `width` columns, at spaces when it can.
@@ -481,6 +535,9 @@ type Row struct {
 
 // Rows are the rows a note takes on screen, `width` columns wide.
 func Rows(note *Note, cols int) []Row {
+	if note.Kind == KindTourTop {
+		return []Row{{Border, ""}}
+	}
 	title := cmp.Or(note.Author, "note")
 	if note.IsAsk() {
 		title = note.Kind
@@ -509,6 +566,25 @@ func Rows(note *Note, cols int) []Row {
 				rows = append(rows, Row{Reply, "  " + r})
 			}
 		}
+	}
+	// The thread: the person's follow-ups as plain rows, Claude's answers like the reply.
+	for _, m := range note.Thread {
+		if !m.FromClaude() {
+			for _, r := range Wrap(m.Text, cols) {
+				rows = append(rows, Row{Summary, r})
+			}
+			continue
+		}
+		for i, r := range Wrap(m.Text, max(cols-2, 0)) {
+			if i == 0 {
+				rows = append(rows, Row{Reply, "↳ " + r})
+			} else {
+				rows = append(rows, Row{Reply, "  " + r})
+			}
+		}
+	}
+	if note.Kind == KindTour {
+		rows = append(rows, Row{Border, ""})
 	}
 	return rows
 }

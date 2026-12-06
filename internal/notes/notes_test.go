@@ -154,3 +154,33 @@ func TestExplainRequestsKeepTheirFileOnlyInsideTheExplainFolder(t *testing.T) {
 		}
 	}
 }
+
+func TestFollowUpsGoInTheThreadAndOpenTheQuestionAgain(t *testing.T) {
+	path := filepath.Join(t.TempDir(), ".ribbon", "notes.json")
+	question := Note{ID: "q1", Path: "a.go", Range: [2]int{3, 4}, Summary: "Why?", Author: "you", Status: "done", Kind: "question"}
+	if err := Add(path, &question); err != nil {
+		t.Fatal(err)
+	}
+	if err := FollowUp(path, "q1", "And the error case?"); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := Load(path, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := loaded[0]
+	if !got.IsOpen() || got.Waiting() != "And the error case?" {
+		t.Fatalf("got status %q, waiting %q", got.Status, got.Waiting())
+	}
+	got.Thread = append(got.Thread, Message{Author: "claude", Text: "It returns early."})
+	if got.Waiting() != "" {
+		t.Fatalf("an answered thread still waits: %q", got.Waiting())
+	}
+	rows := Rows(&got, 40)
+	if last := rows[len(rows)-1]; last.Part != Reply || last.Text != "↳ It returns early." {
+		t.Fatalf("last row %+v", last)
+	}
+	if err := FollowUp(path, "nope", "x"); err == nil {
+		t.Fatal("a follow-up on a missing note did not fail")
+	}
+}

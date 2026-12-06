@@ -104,6 +104,9 @@ type Outcome int
 const (
 	Quit Outcome = iota
 	QuitAll
+	// Restart: `Ctrl-R` saved the state in RestartFile; run ribbon again with RestoreEnv set
+	// to it.
+	Restart
 )
 
 // FileDiff is one changed file, as given to the viewer.
@@ -1218,6 +1221,15 @@ type App struct {
 	helpHeight int
 	// job is slow work running in the background, shown with a spinner on the status line.
 	job *Job
+	// restartable: the diff can be read again, so `Ctrl-R` can restart.
+	restartable bool
+	// restoreTop is the line to put back at the top on the first frame after a restart.
+	restoreTop *savedState
+	// binary is the running executable and binaryTime when it was written; newBuild: it
+	// changed since, so `Ctrl-R` would run a new build.
+	binary     string
+	binaryTime time.Time
+	newBuild   bool
 }
 
 // Finish is what a background job does with its result, on the main goroutine.
@@ -1270,6 +1282,9 @@ type Draft struct {
 	lineY *uint16
 	// question is a question to the session that wrote the code (`?`), not a note.
 	question bool
+	// followUp is the id of the question whose thread this draft goes on (`?` on a picked,
+	// answered question); "" for a new note or question.
+	followUp string
 }
 
 // DefinitionView is the definition box (`i`, or Ctrl-click or Alt-click on a word): where a

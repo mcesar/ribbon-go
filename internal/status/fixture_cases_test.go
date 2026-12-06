@@ -82,7 +82,7 @@ func TestMatchesFixtureCases(t *testing.T) {
 }
 
 // goOnlyKeys are keys the Rust ribbon, which made the fixtures, does not have.
-var goOnlyKeys = []string{"E"}
+var goOnlyKeys = []string{"E", "} then ?", "Ctrl-R"}
 
 // withoutGoOnlyKeys drops the rows of goOnlyKeys, and group titles left with no keys.
 func withoutGoOnlyKeys(rows []HelpRow) []HelpRow {

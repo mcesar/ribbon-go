@@ -553,6 +553,32 @@ func (a *App) navigate(file int, oldSide bool, line int) error {
 	return nil
 }
 
+// showLines scrolls lines first..last (1-based) into view with the notes under them, nothing
+// selected.
+func (a *App) showLines(file int, oldSide bool, first, last int) error {
+	oldSide = oldSide && !a.browse
+	for line, n := first-1, 0; line < last && n < 2000; line, n = line+1, n+1 {
+		a.reveal(file, oldSide, line)
+	}
+	if err := a.navigate(file, oldSide, first-1); err != nil {
+		return err
+	}
+	pane, start, ok1 := a.lineRow(file, oldSide, first-1)
+	_, end, ok2 := a.lineRow(file, oldSide, last-1)
+	if !ok1 || !ok2 {
+		return fmt.Errorf("those lines are not shown")
+	}
+	// The rows after the last line: its wrapped pieces and notes, the stop's text with them.
+	rows := a.stream.side(pane)
+	for end+1 < len(rows) && (rows[end+1].Kind == RowNote || rows[end+1].Kind == RowWrap) {
+		end++
+	}
+	a.followRow(pane, end)
+	// The frame's top line is the row above the first line.
+	a.followRow(pane, max(start-1, 0))
+	return nil
+}
+
 // selectLines selects lines (1-based, inclusive) of one version of a file as `v` would,
 // opening their folds and scrolling to them.
 func (a *App) selectLines(file int, oldSide bool, first, last int) error {

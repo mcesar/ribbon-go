@@ -270,7 +270,8 @@ SCENARIOS = [
     # ---------------------------------------------------------------- review, tour, coverage
     tui("review-mark", "review-tour-coverage", B, [K("R"), K("R"), K("g"), K("R"), K("n"), K("N")], expect=["reviewed"]),
     tui("review-selection", "review-tour-coverage", B, [K(":main.rs:10-30"), KEY("enter"), K("R")], expect=["reviewed"]),
-    tui("tour", "review-tour-coverage", B, [K("t"), K("t"), K("t"), K("t"), K("T"), K("T")], overlays=["tour"], expect=["Start here"]),
+    tui("tour", "review-tour-coverage", B, [K("t"), K("t"), K("t"), K("t"), K("T"), K("T")], overlays=["tour"], expect=["Start here"],
+        known="Go frames the tour stop in yellow instead of selecting its lines"),
     tui("coverage", "review-tour-coverage", B, [K("U"), K("U"), K("U")], overlays=["coverage"], expect=["no test ran these lines"]),
     tui("coverage-flag-missing", "review-tour-coverage", ["--coverage", "nope.info", "HEAD~1"], [K("U")], expect=["src/api.ts"],
         known="Go shows file and socket errors in its own words (open nope.info: no such file or directory), not Rust's io::Error text"),

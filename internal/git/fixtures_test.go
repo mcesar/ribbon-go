@@ -6,6 +6,7 @@ import (
 	"maps"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -14,7 +15,7 @@ import (
 )
 
 // The fixture comes from a Rust program that runs the real git.rs in the ribbon-diff
-// checkout; see internal/notes/testdata/gen. It needs that checkout at ~/Code/ribbon-diff
+// checkout; see internal/notes/testdata/gen. It needs that checkout at ../ribbon-diff
 // (or $RIBBON_DIFF) with the commits it names; without it the test is skipped.
 
 func fnv(b []byte) string {
@@ -59,8 +60,8 @@ func result[T any](key string, value T, err error) []byte {
 func TestMatchesFixtures(t *testing.T) {
 	dir := os.Getenv("RIBBON_DIFF")
 	if dir == "" {
-		home, _ := os.UserHomeDir()
-		dir = home + "/Code/ribbon-diff"
+		// The checkout next to this one.
+		dir, _ = filepath.Abs("../../../ribbon-diff")
 	}
 	if exec.Command("git", "-C", dir, "cat-file", "-e", "8a5c5c4d2d0b4e5070f4e14a0b203092416f4e89^{commit}").Run() != nil {
 		t.Skip("no ribbon-diff checkout with the fixture's commits")

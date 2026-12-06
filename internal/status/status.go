@@ -194,6 +194,7 @@ var Keys = []KeyGroup{
 	{"Notes and Claude", []KeyHelp{
 		{"a", "add a note for Claude on the selected lines"},
 		{"?", "ask Claude about the selected lines"},
+		{"} then ?", "on an answered question or explain request: ask a follow-up, which the same Claude session answers in its thread"},
 		{"E", "pseudo code or a diagram of the selected lines, from Claude, in a Rex popup; with no selection, on a request picked with } / {, open it again"},
 		{"} / {", "next / previous note"},
 		{"A", "list of all notes"},
@@ -204,6 +205,7 @@ var Keys = []KeyGroup{
 		{"R", "mark the change reviewed, and go to the next one"},
 		{"P", "in ribbon pr: post a review (comment, approve, request changes)"},
 		{"Ctrl-P", "in the note box, in ribbon pr: post the note as a comment"},
+		{"Ctrl-R", "restart ribbon where it is, to run a new build; the status line says when there is one"},
 	}},
 	{"Quit", []KeyHelp{
 		{"q", "quit"},

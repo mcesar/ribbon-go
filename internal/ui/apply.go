@@ -198,6 +198,8 @@ func (a *App) applyKey(key uv.Key, page, maxPosition int) *Outcome {
 		return new(Quit)
 	case char == 'Q', ctrl && char == 'c':
 		return new(QuitAll)
+	case ctrl && char == 'r':
+		return a.restart()
 	case char == 'j', key.Code == uv.KeyDown, key.Code == uv.KeyEnter:
 		a.scroll(1)
 	case char == 'k', key.Code == uv.KeyUp:

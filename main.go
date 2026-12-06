@@ -459,6 +459,9 @@ var sigpipe = make(chan os.Signal, 1)
 func main() {
 	signal.Notify(sigpipe, syscall.SIGPIPE)
 	code, err := run()
+	if err == nil && restart != nil {
+		err = runAgain(*restart)
+	}
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "ribbon: %s\n", err)
 		os.Exit(2)
@@ -1227,6 +1230,19 @@ func wait(arguments []string) (_ int, err error) {
 				}
 				id := cmp.Or(note.ID, "?")
 				fmt.Printf("%s %s on %s:%s%s: %s\n", what, id, note.Path, lines, side, note.Summary)
+				if followUp := note.Waiting(); followUp != "" {
+					// A conversation: what was said, then the follow-up to answer.
+					fmt.Printf("  you answered: %s\n", note.Reply)
+					for _, m := range note.Thread[:len(note.Thread)-1] {
+						said := "they asked"
+						if m.FromClaude() {
+							said = "you answered"
+						}
+						fmt.Printf("  %s: %s\n", said, m.Text)
+					}
+					fmt.Printf("  Follow-up: %s\n", followUp)
+					fmt.Printf("  Answer it: add {\"author\": \"claude\", \"text\": \"...\"} to the note's \"thread\" and set \"status\": \"done\"; keep \"reply\" as it is.\n")
+				}
 				if note.IsExplain() && note.Artifact != "" {
 					top := topOrDot()
 					if strings.HasSuffix(note.Artifact, "-pseudo.png") {
@@ -1621,8 +1637,25 @@ func run() (_ int, err error) {
 		}
 	}
 	outcome := try.E1(ui.Run(files, settings))
-	if outcome == ui.QuitAll {
+	switch outcome {
+	case ui.QuitAll:
 		return 1, nil
+	case ui.Restart:
+		restart = new(ui.RestartFile(settings.NotesFile))
 	}
 	return 0, nil
+}
+
+// restart is set by `Ctrl-R`: the file with the state to restore. main runs ribbon again
+// once run has cleaned up (the --listen socket is closed).
+var restart *string
+
+// runAgain replaces this process with the binary on disk, with the same arguments, to
+// restore the state in `file`.
+func runAgain(file string) error {
+	self, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	return syscall.Exec(self, os.Args, append(os.Environ(), ui.RestoreEnv+"="+file))
 }

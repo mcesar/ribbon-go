@@ -60,7 +60,7 @@ from wcwidth import wcwidth  # noqa: E402
 import fixtures  # noqa: E402
 import scenarios as scenario_data  # noqa: E402
 
-RUST_DIR = os.path.expanduser("~/Code/ribbon-diff")
+RUST_DIR = os.environ.get("RIBBON_DIFF") or os.path.join(os.path.dirname(os.path.dirname(HERE)), "ribbon-diff")
 GO_DIR = os.path.dirname(HERE)
 DEFAULT_RUST = os.path.join(RUST_DIR, "target/release/ribbon")
 DEFAULT_GO = os.path.join(GO_DIR, "ribbon-go")
@@ -914,8 +914,32 @@ def kinds(images):
     return ", ".join(i["kind"] for i in images) or "none"
 
 
+# Key hints only Go shows, for keys Rust does not have. They are taken out of Go's rows
+# before the comparison, and the end of such a row is not compared: Rust shows more there.
+GO_ONLY_HINTS = ["E explain  ", "  a ? E on this stop"]
+
+
+def drop_go_only_hints(a, b):
+    """The Rust and Go screens with the Go-only key hints taken out of Go's rows."""
+    rows_r, rows_g = [list(r) for r in a["cells"]], [list(r) for r in b["cells"]]
+    for y, row in enumerate(rows_g):
+        for hint in GO_ONLY_HINTS:
+            at = row_text(row).find(hint)
+            if at < 0 or not row:
+                continue
+            blank = row[-1]
+            row[at:at + len(hint)] = []
+            row.extend([blank] * len(hint))
+            tail = len(row) - len(hint)
+            if y < len(rows_r):
+                rows_r[y][tail:] = [blank] * (len(rows_r[y]) - tail)
+            row[tail:] = [blank] * (len(row) - tail)
+    return dict(a, cells=rows_r), dict(b, cells=rows_g)
+
+
 def compare_snapshot(index, a, b, masks, options):
     """A list of difference descriptions for one screen."""
+    a, b = drop_go_only_hints(a, b)
     step = a.get("step")
     label = f"screen {index} (" + ("at start" if step == "start" else "after exit" if step == "exit" else f"after step {step}") + ")"
     loose = not options.ribbons_strict
@@ -1007,6 +1031,8 @@ def syntax_split(scenario, rh, gh, rn, gn, options):
     mismatches = 0
     masks = scenario.get("mask", []) + [SPINNER]
     for index, (a_h, b_h, a_n, b_n) in enumerate(zip(rh.snapshots, gh.snapshots, rn.snapshots, gn.snapshots)):
+        a_h, b_h = drop_go_only_hints(a_h, b_h)
+        a_n, b_n = drop_go_only_hints(a_n, b_n)
         for y in range(min(len(a_n["cells"]), len(a_h["cells"]))):
             for x in range(min(len(a_n["cells"][y]), len(a_h["cells"][y]))):
                 c_rh, c_rn = a_h["cells"][y][x], a_n["cells"][y][x]

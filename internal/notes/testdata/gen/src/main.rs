@@ -4,7 +4,7 @@
 //! It compiles the real Rust modules from ribbon-diff with #[path]. To regenerate:
 //!
 //!     cd internal/notes/testdata/gen
-//!     cargo run --offline --release -- ~/Code/ribbon-diff ../../..
+//!     cargo run --offline --release -- ../../../../../ribbon-diff ../../..
 //!
 //! The first argument is the ribbon-diff checkout (git commands run there); the second is
 //! the ribbon-go `internal` folder, where each package's testdata gets its fixture file.

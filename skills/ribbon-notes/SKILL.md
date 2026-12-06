@@ -153,6 +153,23 @@ and exits; that wakes you. Then:
    change code for a question unless it asks for a change.
 2. Start `ribbon wait` again, so the next question wakes you too.
 
+### Follow-ups
+
+The person can pick an answered question with `}` / `{` and press `?` again to ask more. ribbon
+adds the message to the note's `"thread"` and sets `"status"` back to `"open"`:
+
+```json
+"reply": "It retries three times.",
+"thread": [
+  { "author": "you", "text": "Why three?" }
+]
+```
+
+`ribbon wait` prints the conversation and the follow-up. Answer it: add
+`{ "author": "claude", "text": "..." }` to the end of `"thread"` and set `"status"` to `"done"`.
+Keep `"reply"` and the earlier messages as they are. A follow-up on an explain request (below)
+can ask for a change to its file: write the file again, then answer in the thread.
+
 `ribbon wait` exits with 3 when its `--timeout` passes with no question; start it again if the
 person is still reviewing. `ribbon wait --notes` also wakes on any open note from the person.
 

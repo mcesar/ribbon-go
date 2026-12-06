@@ -50,7 +50,7 @@ func toJSON(n *Note) noteJSON {
 
 func (j noteJSON) note() Note {
 	return Note{text(j.ID), j.Path, j.OldSide, j.Range, j.Anchor, j.Summary, text(j.Rationale),
-		text(j.Author), text(j.Status), text(j.Reply), text(j.Kind), "", j.Editable}
+		text(j.Author), text(j.Status), text(j.Reply), text(j.Kind), "", nil, j.Editable}
 }
 
 // stricter is true for an error the Rust code did not give: it skipped fields of the wrong

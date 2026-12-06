@@ -258,6 +258,10 @@ func eventLoop(t *uv.Terminal, diffs []FileDiff, settings Settings, graphics Gra
 		claudeWaiting:  notes.ClaudeWaiting(settings.NotesFile),
 		answering:      notes.Answering(settings.NotesFile),
 		asked:          map[string]bool{},
+		restartable:    settings.LoadAgain != nil,
+	}
+	if self, written, ok := buildStamp(); ok {
+		app.binary, app.binaryTime = self, written
 	}
 	app.reviewed = reviewed.Load(app.reviewedFile)
 	// reloadFiles is false when diffs is empty and nothing changed.
@@ -279,6 +283,11 @@ func eventLoop(t *uv.Terminal, diffs []FileDiff, settings Settings, graphics Gra
 	// The view opens on the first change.
 	if len(app.stream.blocks) > 0 {
 		app.pickedChange = new(0)
+	}
+	// After `Ctrl-R`: where the last ribbon was.
+	if path := os.Getenv(RestoreEnv); path != "" {
+		_ = os.Unsetenv(RestoreEnv)
+		app.restoreState(path)
 	}
 	var lastImage *imageKey
 	notesChecked := time.Now()
@@ -313,6 +322,9 @@ func eventLoop(t *uv.Terminal, diffs []FileDiff, settings Settings, graphics Gra
 			app.rebuild(wrapWidth)
 		}
 		app.noteWidth = noteWidth
+		if app.restoreTop != nil {
+			app.placeRestoredTop()
+		}
 		app.editorColumns = noteEditorColumns(area)
 		app.helpHeight = max(max(int(area.Height)-6, 0), 1)
 		app.screen = area
@@ -394,7 +406,7 @@ func eventLoop(t *uv.Terminal, diffs []FileDiff, settings Settings, graphics Gra
 			// Claude, or a person in another terminal, can change the notes file at any time.
 			if time.Since(notesChecked) >= time.Second {
 				notesChecked = time.Now()
-				if app.refreshNotes() {
+				if app.refreshNotes() || app.checkNewBuild() {
 					break
 				}
 				// The status line shows whether Claude waits, and how old the changes are.

@@ -219,6 +219,10 @@ func drawLineRow(buf *Buffer, rowArea Rect, at int, r Row, app *App, paneOldSide
 	}
 	spans := skipColumns(styledTokens(lineTokens, words, rowStyle, change, theme), skip)
 	setLine(buf, codeX, y, spans, codeWidth)
+	// The tour stop's lines: the left side of its yellow frame, in the gutter.
+	if codeX > rowArea.X && app.inTourStop(file.diff.name(oldSide), oldSide, index) {
+		setLine(buf, codeX-1, y, []Span{Styled("┃", rowStyle.WithFg(tourColor))}, 1)
+	}
 	line := lines[index]
 	paint := func(from, to int, paint func(*uv.Cell)) {
 		paintColumns(buf, codeX, codeWidth, y, skip, from, to, paint)
@@ -275,6 +279,10 @@ func drawNoteRow(buf *Buffer, area Rect, codeX uint16, app *App, index, part int
 	clearArea(buf, area, panel)
 	// Open notes from the person are yellow, done ones green, and notes from agents magenta.
 	// Findings from a code review that wait for a decision are cyan, dismissed ones grey.
+	if note.Kind == notes.KindTour || note.Kind == notes.KindTourTop {
+		drawTourRow(buf, area, codeX, app, note, part)
+		return
+	}
 	var accent Color
 	switch {
 	case index >= app.labelStart || note.Status == "dismissed":
@@ -320,6 +328,41 @@ func drawNoteRow(buf *Buffer, area Rect, codeX uint16, app *App, index, part int
 		}
 	}
 	setLine(buf, codeX, area.Y, spans, satSub16(area.Width, codeX-area.X))
+}
+
+// tourColor frames the tour stop on screen.
+var tourColor = Yellow
+
+// drawTourRow draws a row of the tour stop's frame: the line above its lines, a row of its
+// text with the frame's left side in the gutter, or the line under the text.
+func drawTourRow(buf *Buffer, area Rect, codeX uint16, app *App, note *notes.Note, part int) {
+	theme := app.theme
+	panel := theme.panel()
+	rows := notes.Rows(note, app.noteWidth)
+	if part >= len(rows) {
+		return
+	}
+	gutter := codeX - min(codeX-area.X, 1)
+	width := satSub16(area.Width, gutter-area.X)
+	kind, text := rows[part].Part, rows[part].Text
+	if kind == notes.Border {
+		clearArea(buf, area, theme.base())
+		corner := "┏"
+		if note.Kind == notes.KindTour {
+			corner = "┗"
+		}
+		setLine(buf, gutter, area.Y, []Span{Styled(corner+strings.Repeat("━", int(width)), theme.base().WithFg(tourColor))}, width)
+		return
+	}
+	clearArea(buf, area, panel)
+	style := panel
+	switch kind {
+	case notes.Title:
+		style = panel.WithFg(tourColor).Add(Bold)
+	case notes.Rationale:
+		style = panel.WithFg(theme.muted()).Add(Italic)
+	}
+	setLine(buf, gutter, area.Y, []Span{Styled("┃ ", panel.WithFg(tourColor)), Styled(text, style)}, width)
 }
 
 // drawFileTitle draws one side of a file's title row: its path and its line count on that
@@ -648,6 +691,9 @@ func (a *App) statusPieces(file int, style Style) []piece {
 	if a.claudeWaiting {
 		add(6, green, "● Claude listening")
 	}
+	if a.newBuild {
+		add(8, orange, "new build: Ctrl-R restarts")
+	}
 	if a.pullRequest != nil {
 		add(7, style, fmt.Sprintf("PR #%d", a.pullRequest.Number))
 	}
@@ -732,7 +778,7 @@ func (a *App) reviewedCount() int {
 func (a *App) hereKeys() [][2]string {
 	var keys [][2]string
 	if a.tourStop != nil {
-		keys = append(keys, [2]string{"t", "next stop"}, [2]string{"T", "back"})
+		keys = append(keys, [2]string{"t", "next stop"}, [2]string{"T", "back"}, [2]string{"a ? E", "on this stop"})
 	}
 	picked := -1
 	if a.pickedNote != nil && *a.pickedNote < len(a.notes) && a.noteOnScreen(*a.pickedNote) {

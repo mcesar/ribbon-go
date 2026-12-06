@@ -4,23 +4,27 @@ package ui
 // the selected lines, and the answer opens in a Rex popup.
 
 import (
+	"bytes"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"image/png"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 
 	uv "github.com/charmbracelet/ultraviolet"
+	"golang.org/x/sys/unix"
 
 	"ribbon/internal/notes"
 )
 
 // explain is `E`: pick what to ask for about the selected lines. With no selection, on an
-// answered explain request picked with } / {, it opens its file again.
+// answered explain request picked with } / { and on screen, it opens its file again.
 func (a *App) explain() {
-	if a.selection == nil && a.pickedNote != nil && *a.pickedNote < a.labelStart {
+	// Only a request on screen: the pick stays after scrolling away from it.
+	if a.selection == nil && a.pickedNote != nil && *a.pickedNote < a.labelStart && a.noteOnScreen(*a.pickedNote) {
 		if note := &a.notes[*a.pickedNote]; note.IsExplain() && note.Artifact != "" {
 			a.showArtifact(note.Artifact)
 			return
@@ -133,7 +137,7 @@ func openPopup(block, path string) error {
 	request := map[string]any{
 		"session_id": place.Session,
 		"window_id":  place.Window,
-		"bounds":     []float64{0.08, 0.06, 0.84, 0.86},
+		"bounds":     popupBounds(block, place.Session, place.Window, path),
 		"focus":      true,
 		"layout": map[string]any{"block": map[string]any{
 			"flavor": "com.superlogical.terminal.shell",
@@ -153,4 +157,128 @@ func openPopup(block, path string) error {
 		return fmt.Errorf("rex could not open the popup: %s", strings.TrimSpace(string(out)))
 	}
 	return nil
+}
+
+// defaultBounds is the popup's place, as fractions of the window, when ribbon can't fit it to
+// an image.
+var defaultBounds = []float64{0.08, 0.06, 0.84, 0.86}
+
+// popupBounds fits the popup to a PNG and centers it in the window. The window's size in
+// pixels is ribbon's pane size divided by the pane's share of the window, which Rex gives.
+func popupBounds(block, session, window, path string) []float64 {
+	if !strings.EqualFold(filepath.Ext(path), ".png") || ttyInput == nil {
+		return defaultBounds
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return defaultBounds
+	}
+	image, err := png.DecodeConfig(bytes.NewReader(data))
+	if err != nil {
+		return defaultBounds
+	}
+	size, err := unix.IoctlGetWinsize(int(ttyInput.Fd()), unix.TIOCGWINSZ)
+	if err != nil || size.Xpixel == 0 || size.Ypixel == 0 || size.Col == 0 || size.Row == 0 {
+		return defaultBounds
+	}
+	body, err := json.Marshal(map[string]any{"session_id": session})
+	if err != nil {
+		return defaultBounds
+	}
+	out, err := exec.Command("rex", "api", "call", "-s", block, "session.view", string(body)).Output()
+	if err != nil {
+		return defaultBounds
+	}
+	share, ok := paneShare(out, window, block)
+	if !ok {
+		return defaultBounds
+	}
+	return fitBounds(fitInput{
+		imageW: float64(image.Width), imageH: float64(image.Height),
+		cellW: float64(size.Xpixel) / float64(size.Col), cellH: float64(size.Ypixel) / float64(size.Row),
+		windowCols: float64(size.Col) / share[0], windowRows: float64(size.Row) / share[1],
+	})
+}
+
+// layoutNode is a node of a Rex window layout: a block, or a split in two.
+type layoutNode struct {
+	Rect  []float64 `json:"rect"`
+	Block string    `json:"block_id"`
+	Split *struct {
+		Before layoutNode `json:"before"`
+		After  layoutNode `json:"after"`
+	} `json:"split"`
+}
+
+// paneShare is the [w, h] fraction of the window that the block takes, from session.view.
+func paneShare(view []byte, window, block string) ([2]float64, bool) {
+	var parsed struct {
+		Windows []struct {
+			ID     string `json:"window_id"`
+			Layers []struct {
+				Kind   string     `json:"kind"`
+				Layout layoutNode `json:"layout"`
+			} `json:"layers"`
+		} `json:"windows"`
+	}
+	if json.Unmarshal(view, &parsed) != nil {
+		return [2]float64{}, false
+	}
+	var find func(node *layoutNode) []float64
+	find = func(node *layoutNode) []float64 {
+		if node.Block == block {
+			return node.Rect
+		}
+		if node.Split == nil {
+			return nil
+		}
+		if rect := find(&node.Split.Before); rect != nil {
+			return rect
+		}
+		return find(&node.Split.After)
+	}
+	for _, w := range parsed.Windows {
+		if w.ID != window {
+			continue
+		}
+		for _, layer := range w.Layers {
+			if layer.Kind != "tiled" {
+				continue
+			}
+			if rect := find(&layer.Layout); len(rect) == 4 && rect[2] > 0 && rect[3] > 0 {
+				return [2]float64{rect[2], rect[3]}, true
+			}
+		}
+	}
+	return [2]float64{}, false
+}
+
+// fitInput is what fitBounds needs: the image in pixels, a cell in pixels, and the window in
+// cells.
+type fitInput struct {
+	imageW, imageH         float64
+	cellW, cellH           float64
+	windowCols, windowRows float64
+}
+
+// popupChrome is the cells the popup adds around the image: the viewer leaves a column and a
+// row free, and the popup has a frame.
+const popupChromeCols, popupChromeRows = 3, 3
+
+// fitBounds is the popup that shows the image at its own size, or smaller to fit in 90% of
+// the window, centered.
+func fitBounds(in fitInput) []float64 {
+	maxCols, maxRows := in.windowCols*0.9-popupChromeCols, in.windowRows*0.9-popupChromeRows
+	if maxCols < 10 || maxRows < 4 {
+		return defaultBounds
+	}
+	cols := min(in.imageW/in.cellW, maxCols)
+	rows := cols * in.cellW * in.imageH / in.imageW / in.cellH
+	if rows > maxRows {
+		rows = maxRows
+		cols = rows * in.cellH * in.imageW / in.imageH / in.cellW
+	}
+	w := (cols + popupChromeCols) / in.windowCols
+	h := (rows + popupChromeRows) / in.windowRows
+	return []float64{(1 - w) / 2, (1 - h) / 2, w, h}
 }
