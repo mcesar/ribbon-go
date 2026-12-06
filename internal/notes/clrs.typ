@@ -2,7 +2,9 @@
 // text in a raw block: four spaces indent one level; `//` starts a comment; NAMES-IN-CAPS are
 // procedures (small caps); other words are variables (italic), and "words in quotes" are
 // prose (upright); `x_i` is a subscript; NIL, TRUE and FALSE are constants;
-// `<-` `!=` `<=` `>=` `->` become arrows and relations.
+// `<-` `!=` `<=` `>=` `->` become arrows and relations. Two or more plain words in a row
+// also print as prose, with the keywords between them, so "the keys and the lines" never
+// prints its "and" as a keyword. `""` is the empty string.
 //
 // Keep it high level, as the book does: one line per step of the idea, in words and
 // notation, not a translation of the code. Leave out loops over indexes, bounds checks,
@@ -29,7 +31,9 @@
 #let procedure(t) = smallcaps(t.split("-").map(w => w.first() + lower(w.slice(1))).join("-"))
 
 #let token(t) = {
-  if t.starts-with("\"") {
+  if t == "\"\"" {
+    "\"\""
+  } else if t.starts-with("\"") {
     t.slice(1, -1)
   } else if t.starts-with("//") {
     h(1.2em)
@@ -44,6 +48,9 @@
     procedure(t)
   } else if t.match(regex("^\d")) != none {
     t
+  } else if t.match(regex("^[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+$")) != none {
+    // A name in capitals such as RIBBON_DIFF, as it is written.
+    t
   } else if t.match(regex("^[A-Za-z][A-Za-z0-9']*_[A-Za-z0-9']+$")) != none {
     let (base, index) = t.split("_")
     emph(base) + sub(emph(index))
@@ -54,8 +61,17 @@
   }
 }
 
+// plain is a lowercase word that is neither a keyword nor a constant: a variable when it
+// stands alone, English when it stands next to another.
+#let plain(t) = t.match(regex("^[a-z][a-z']+$")) != none and not (t in keywords) and not (t in constants)
+
 #let line-content(s) = {
   let parts = s.matches(pattern).map(m => m.text)
+  let n = parts.len()
+  // A keyword between two plain words reads as English, as in "keys and lines".
+  let english = parts.enumerate().map(((i, p)) => plain(p) or (p in keywords and i > 0 and i < n - 1 and plain(parts.at(i - 1)) and plain(parts.at(i + 1))))
+  // Prose is a run of two or more English words.
+  let prose = english.enumerate().map(((i, e)) => e and ((i > 0 and english.at(i - 1)) or (i < n - 1 and english.at(i + 1))))
   let out = ()
   for (i, p) in parts.enumerate() {
     // A space between words, none around punctuation such as ( ) [ ] , .
@@ -64,7 +80,7 @@
       let tight = p in (")", "]", ",", ".", ":", ";") or prev in ("(", "[", ".") or (p in ("(", "[") and prev.match(regex("^[A-Za-z_]")) != none)
       if not tight { out.push(" ") }
     }
-    out.push(token(p))
+    out.push(if prose.at(i) { p } else { token(p) })
   }
   out.join()
 }

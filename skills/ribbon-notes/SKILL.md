@@ -177,8 +177,14 @@ person is still reviewing. `ribbon wait --notes` also wakes on any open note fro
 
 The person can also select lines and press `E` to ask for pseudo code (`p`) or a diagram (`d`)
 of them. It is saved as a note with `"kind": "explain"` and an `"artifact"` path that ribbon
-chose: `.ribbon/explain/<id>-pseudo.png` or `.ribbon/explain/<id>-diagram.png`. `ribbon wait`
-wakes on these too, and writes the pseudo code template `.ribbon/explain/clrs.typ`. For each:
+chose: `.ribbon/explain/<id>-pseudo.png` or `.ribbon/explain/<id>-diagram.png`.
+
+When the `claude` command is installed, ribbon has a headless Claude write pseudo code
+requests (`ribbon explain <id>`, Sonnet at low effort; set `RIBBON_EXPLAIN_MODEL` and
+`RIBBON_EXPLAIN_EFFORT` to change them, or `RIBBON_EXPLAIN_MODEL=off` to send them to you).
+`ribbon wait` skips a request while that runs, and shows it to you only if it failed. So
+`ribbon wait` wakes you for diagrams, and for pseudo code only as a fallback. It also writes
+the pseudo code template `.ribbon/explain/clrs.typ`. For each request it shows you:
 
 1. Write the artifact file first.
    - Pseudo code: in the style of Cormen et al., *Introduction to Algorithms*, typeset with
@@ -199,8 +205,9 @@ wakes on these too, and writes the pseudo code template `.ribbon/explain/clrs.ty
 
      Four spaces indent a level. Keywords (`if`, `while`, `for`, `return`, ...) turn bold,
      NAMES-WITH-CAPS turn into small-caps procedures, other words are italic variables,
-     `"words in quotes"` are upright prose, `x_i` is a subscript, NIL/TRUE/FALSE are
-     constants, and `//` starts a comment.
+     `"words in quotes"` are upright prose (so are two or more plain words in a row),
+     `x_i` is a subscript, `""` is the empty string, NIL/TRUE/FALSE are constants, and `//`
+     starts a comment. Write English phrases in quotes, and keep to 15 lines.
 
      Keep it high level, as the book does: one line per step of the idea, in words and
      notation, usually 5 to 15 lines. It is not a translation of the code: leave out index

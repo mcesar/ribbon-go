@@ -24,7 +24,9 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"ribbon/internal/model"
@@ -189,11 +191,43 @@ func AnsweringFile(notesFile string) string {
 	return filepath.Join(filepath.Dir(notesFile), "answering")
 }
 
+// ExplainingDir holds a file for each explain request that `ribbon explain` writes with a
+// headless Claude: named by the request's id, holding the process id.
+func ExplainingDir(notesFile string) string {
+	return filepath.Join(filepath.Dir(notesFile), "explaining")
+}
+
+// MarkExplaining says that process pid writes the explain request id.
+func MarkExplaining(notesFile, id string, pid int) error {
+	dir := ExplainingDir(notesFile)
+	if err := os.MkdirAll(dir, 0o777); err != nil {
+		return err
+	}
+	return os.WriteFile(filepath.Join(dir, id), []byte(strconv.Itoa(pid)), 0o666)
+}
+
+// Explaining is the ids of the explain requests that a running `ribbon explain` writes. A
+// file left by a process that is gone does not count.
+func Explaining(notesFile string) map[string]bool {
+	ids := map[string]bool{}
+	entries, _ := os.ReadDir(ExplainingDir(notesFile))
+	for _, entry := range entries {
+		data, err := os.ReadFile(filepath.Join(ExplainingDir(notesFile), entry.Name()))
+		if err != nil {
+			continue
+		}
+		if pid, err := strconv.Atoi(strings.TrimSpace(string(data))); err == nil && pid > 0 && syscall.Kill(pid, 0) == nil {
+			ids[entry.Name()] = true
+		}
+	}
+	return ids
+}
+
 // Answering is the ids of the questions a Claude session took in the last 10 minutes, and
-// has not necessarily answered yet.
+// has not necessarily answered yet, and of the explain requests a headless Claude writes.
 func Answering(notesFile string) map[string]bool {
 	path := AnsweringFile(notesFile)
-	ids := map[string]bool{}
+	ids := Explaining(notesFile)
 	if a, ok := age(path); !ok || a >= 600*time.Second {
 		return ids
 	}
@@ -404,6 +438,25 @@ func SetStatus(path, id, status string) error {
 			}
 		}
 	})
+}
+
+// Answer sets a note's reply and marks it done.
+func Answer(path, id, reply string) error {
+	found := false
+	err := change(path, func(doc *document) {
+		for _, file := range doc.Files {
+			for i := range file.Annotations {
+				if a := &file.Annotations[i]; a.ID == id {
+					a.Reply, a.Status = reply, "done"
+					found = true
+				}
+			}
+		}
+	})
+	if err == nil && !found {
+		err = fmt.Errorf("no note %s in %s", id, path)
+	}
+	return err
 }
 
 // FollowUp adds the person's message to a note's thread and opens the note again, so the

@@ -66,12 +66,49 @@ func (a *App) applyExplainMenu(key uv.Key) {
 		Artifact: notes.ExplainFile(id, diagram),
 		Editable: true,
 	}
+	// Marked before it is saved, so a `ribbon wait` never takes it; `ribbon explain` marks it
+	// again with its own process id.
+	headless := !diagram && a.canExplain()
+	if headless {
+		_ = notes.MarkExplaining(a.notesFile, id, os.Getpid())
+	}
 	if err := a.addNote(&note); err != nil {
+		_ = os.Remove(filepath.Join(notes.ExplainingDir(a.notesFile), id))
 		a.say(err.Error())
 		return
 	}
 	a.asked[id] = true
+	if headless {
+		if err := a.startExplain(id); err == nil {
+			a.say("explain request saved: Claude writes it now, and it opens here")
+			return
+		}
+		_ = os.Remove(filepath.Join(notes.ExplainingDir(a.notesFile), id))
+	}
 	a.say("explain request saved: a Claude session that runs `ribbon wait` writes it, and it opens here")
+}
+
+// canExplain says whether `ribbon explain` can write pseudo code with a headless Claude:
+// the `claude` command is installed, and RIBBON_EXPLAIN_MODEL is not "off".
+func (a *App) canExplain() bool {
+	if os.Getenv("RIBBON_EXPLAIN_MODEL") == "off" || a.binary == "" {
+		return false
+	}
+	_, err := exec.LookPath("claude")
+	return err == nil
+}
+
+// startExplain runs `ribbon explain ID` in its own session, so it finishes even when this
+// ribbon quits first. The answer comes back through the notes file.
+func (a *App) startExplain(id string) error {
+	command := exec.Command(a.binary, "explain", id)
+	command.Dir = a.repoPath(".")
+	command.SysProcAttr = &unix.SysProcAttr{Setsid: true}
+	if err := command.Start(); err != nil {
+		return err
+	}
+	go func() { _ = command.Wait() }()
+	return nil
 }
 
 // openAnswered opens the files of the explain requests made in this ribbon that Claude

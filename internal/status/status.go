@@ -195,7 +195,7 @@ var Keys = []KeyGroup{
 		{"a", "add a note for Claude on the selected lines"},
 		{"?", "ask Claude about the selected lines"},
 		{"} then ?", "on an answered question or explain request: ask a follow-up, which the same Claude session answers in its thread"},
-		{"E", "pseudo code or a diagram of the selected lines, from Claude, in a Rex popup; with no selection, on a request picked with } / {, open it again"},
+		{"E", "pseudo code or a diagram of the selected lines, from Claude, in a Rex popup (a headless Claude writes pseudo code when the claude command is installed); with no selection, on a request picked with } / {, open it again"},
 		{"} / {", "next / previous note"},
 		{"A", "list of all notes"},
 		{"x", "delete the note picked with } / {"},

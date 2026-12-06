@@ -12,6 +12,7 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"cmp"
 	_ "embed"
 	"encoding/json/v2"
@@ -1174,8 +1175,101 @@ func explainFormat(top, artifact string) string {
 		return "a diagram of the lines (for example Graphviz: dot -Tpng)"
 	}
 	template := filepath.Join(top, notes.ExplainDir, notes.TemplateName)
-	return fmt.Sprintf("high-level pseudo code of the lines (the idea in 5 to 15 steps, not a translation of the code) in the style of Cormen's Introduction to Algorithms, typeset with Typst: "+
-		"write a .typ file that imports %s (its first lines show the syntax), then run typst compile --ppi 200 FILE.typ on it to this PNG", template)
+	return fmt.Sprintf("high-level pseudo code of the lines in the style of Cormen's Introduction to Algorithms: the idea in 5 to 15 lines, not a translation of the code; "+
+		"say what a step is for in a // comment where it helps; write English phrases in double quotes. Typeset it with Typst: "+
+		"write a .typ file next to the PNG that imports %s (its first lines show the syntax), then run typst compile --ppi 200 FILE.typ on it to this PNG", template)
+}
+
+// writeTemplate writes the pseudo code template into the explain folder, for an explain
+// request that asks for pseudo code.
+func writeTemplate(top, artifact string) {
+	if !strings.HasSuffix(artifact, "-pseudo.png") {
+		return
+	}
+	template := filepath.Join(top, notes.ExplainDir, notes.TemplateName)
+	if os.MkdirAll(filepath.Dir(template), 0o777) == nil {
+		_ = os.WriteFile(template, notes.PseudoTemplate, 0o666)
+	}
+}
+
+// noteLines is a note's lines as "12" or "12-14", with " (old side)" for the old version.
+func noteLines(note *notes.Note) string {
+	first, last := note.Range[0], note.Range[1]
+	lines := fmt.Sprintf("%d-%d", first, last)
+	if first == last {
+		lines = strconv.Itoa(first)
+	}
+	if note.OldSide {
+		lines += " (old side)"
+	}
+	return lines
+}
+
+// explainModel is the model and effort of the headless Claude that writes pseudo code, from
+// RIBBON_EXPLAIN_MODEL and RIBBON_EXPLAIN_EFFORT. In a comparison of five requests, Sonnet at
+// low effort took about 11 seconds and was as correct as the Claude session that wrote the
+// code; Haiku was slower and worse.
+func explainModel() (string, string) {
+	return cmp.Or(os.Getenv("RIBBON_EXPLAIN_MODEL"), "sonnet"), cmp.Or(os.Getenv("RIBBON_EXPLAIN_EFFORT"), "low")
+}
+
+// explainCommand is `ribbon explain ID`: a headless Claude (`claude -p`) writes the file of
+// an explain request, and its one-sentence reply goes into the note. ribbon starts it on `E`
+// for pseudo code, so the answer needs no Claude session. If it fails, the request stays
+// open for a session that runs `ribbon wait`, and the error is in .ribbon/explaining/ID.log.
+func explainCommand(arguments []string) (_ int, err error) {
+	defer try.Handle(&err)
+	if len(arguments) != 1 {
+		return 0, errors.New("usage: ribbon explain ID")
+	}
+	id := arguments[0]
+	top := topOrDot()
+	file := notes.NotesFile(top)
+	all := try.E1(notes.Load(file, true))
+	index := slices.IndexFunc(all, func(n notes.Note) bool { return n.ID == id && n.IsExplain() && n.Artifact != "" })
+	if index < 0 {
+		return 0, fmt.Errorf("no explain request %s in %s", id, file)
+	}
+	note := &all[index]
+	if !note.IsOpen() {
+		return 0, nil
+	}
+	try.E(notes.MarkExplaining(file, id, os.Getpid()))
+	marker := filepath.Join(notes.ExplainingDir(file), id)
+	defer os.Remove(marker)
+	writeTemplate(top, note.Artifact)
+	artifact := filepath.Join(top, note.Artifact)
+	prompt := fmt.Sprintf("Explain request on %s:%s: %s\nWrite %s: %s.\n"+
+		"Read only the code you need. When the PNG is written, answer with one sentence that says what the lines do, and nothing else.",
+		note.Path, noteLines(note), note.Summary, artifact, explainFormat(top, note.Artifact))
+	model, effort := explainModel()
+	started := time.Now()
+	command := exec.Command("claude", "-p", prompt, "--model", model, "--effort", effort,
+		"--no-session-persistence", "--output-format", "json",
+		"--allowedTools", "Read", "Write", "Bash(typst compile:*)")
+	command.Dir = top
+	var stderr bytes.Buffer
+	command.Stderr = &stderr
+	output, runErr := command.Output()
+	var result struct {
+		Result  string `json:"result"`
+		IsError bool   `json:"is_error"`
+	}
+	failure := ""
+	if runErr != nil {
+		failure = fmt.Sprintf("claude -p failed: %v\n%s", runErr, stderr.String())
+	} else if json.Unmarshal(output, &result) != nil || result.IsError {
+		failure = "claude -p gave no answer:\n" + string(output)
+	} else if info, err := os.Stat(artifact); err != nil || info.ModTime().Before(started) {
+		failure = "claude -p did not write " + artifact + ":\n" + result.Result
+	}
+	if failure != "" {
+		_ = os.WriteFile(marker+".log", []byte(failure), 0o666)
+		return 1, errors.New(failure)
+	}
+	_ = os.Remove(marker + ".log")
+	try.E(notes.Answer(file, id, strings.TrimSpace(result.Result)))
+	return 0, nil
 }
 
 // wait is `ribbon wait [--notes] [--timeout SECONDS]`: block until the person asks a question
@@ -1211,25 +1305,20 @@ func wait(arguments []string) (_ int, err error) {
 			_ = os.WriteFile(heartbeat, []byte(strconv.Itoa(os.Getpid())), 0o666)
 		}
 		all, _ := notes.Load(file, true)
-		open := slices.Collect(it.Filter(slices.Values(all), func(n notes.Note) bool { return n.IsOpen() && (anyNote || n.IsAsk()) }))
+		// A headless Claude writes these (`ribbon explain`); if it fails, they come back.
+		explaining := notes.Explaining(file)
+		open := slices.Collect(it.Filter(slices.Values(all), func(n notes.Note) bool {
+			return n.IsOpen() && (anyNote || n.IsAsk()) && !explaining[n.ID]
+		}))
 		if len(open) > 0 {
 			for i := range open {
 				note := &open[i]
-				first, last := note.Range[0], note.Range[1]
-				lines := fmt.Sprintf("%d-%d", first, last)
-				if first == last {
-					lines = strconv.Itoa(first)
-				}
-				side := ""
-				if note.OldSide {
-					side = " (old side)"
-				}
 				what := "note"
 				if note.IsAsk() {
 					what = note.Kind
 				}
 				id := cmp.Or(note.ID, "?")
-				fmt.Printf("%s %s on %s:%s%s: %s\n", what, id, note.Path, lines, side, note.Summary)
+				fmt.Printf("%s %s on %s:%s: %s\n", what, id, note.Path, noteLines(note), note.Summary)
 				if followUp := note.Waiting(); followUp != "" {
 					// A conversation: what was said, then the follow-up to answer.
 					fmt.Printf("  you answered: %s\n", note.Reply)
@@ -1245,12 +1334,7 @@ func wait(arguments []string) (_ int, err error) {
 				}
 				if note.IsExplain() && note.Artifact != "" {
 					top := topOrDot()
-					if strings.HasSuffix(note.Artifact, "-pseudo.png") {
-						template := filepath.Join(top, notes.ExplainDir, notes.TemplateName)
-						if os.MkdirAll(filepath.Dir(template), 0o777) == nil {
-							_ = os.WriteFile(template, notes.PseudoTemplate, 0o666)
-						}
-					}
+					writeTemplate(top, note.Artifact)
 					fmt.Printf("  First write %s: %s. Then set a one-sentence reply and \"status\": \"done\". ribbon opens it in a Rex popup.\n",
 						filepath.Join(top, note.Artifact), explainFormat(top, note.Artifact))
 				}
@@ -1396,6 +1480,9 @@ func run() (_ int, err error) {
 	}
 	if len(arguments) > 0 && arguments[0] == "wait" {
 		return wait(arguments[1:])
+	}
+	if len(arguments) > 0 && arguments[0] == "explain" {
+		return explainCommand(arguments[1:])
 	}
 	if len(arguments) > 0 && arguments[0] == "view" {
 		return view(arguments[1:])
