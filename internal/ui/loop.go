@@ -257,6 +257,7 @@ func eventLoop(t *uv.Terminal, diffs []FileDiff, settings Settings, graphics Gra
 		updated:        time.Now(),
 		claudeWaiting:  notes.ClaudeWaiting(settings.NotesFile),
 		answering:      notes.Answering(settings.NotesFile),
+		asked:          map[string]bool{},
 	}
 	app.reviewed = reviewed.Load(app.reviewedFile)
 	// reloadFiles is false when diffs is empty and nothing changed.

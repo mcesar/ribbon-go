@@ -156,6 +156,45 @@ and exits; that wakes you. Then:
 `ribbon wait` exits with 3 when its `--timeout` passes with no question; start it again if the
 person is still reviewing. `ribbon wait --notes` also wakes on any open note from the person.
 
+## Pseudo code and diagrams
+
+The person can also select lines and press `E` to ask for pseudo code (`p`) or a diagram (`d`)
+of them. It is saved as a note with `"kind": "explain"` and an `"artifact"` path that ribbon
+chose: `.ribbon/explain/<id>-pseudo.png` or `.ribbon/explain/<id>-diagram.png`. `ribbon wait`
+wakes on these too, and writes the pseudo code template `.ribbon/explain/clrs.typ`. For each:
+
+1. Write the artifact file first.
+   - Pseudo code: in the style of Cormen et al., *Introduction to Algorithms*, typeset with
+     Typst. Write `<id>-pseudo.typ` next to the template, then
+     `typst compile --ppi 200 <id>-pseudo.typ <id>-pseudo.png`:
+
+     ```typst
+     #import "clrs.typ": clrs
+     #clrs("Diff", "old, new", ```
+     P <- "the longest common prefix of" old "and" new
+     S <- "the longest common suffix of the rest"
+     E <- MYERS(M_old, M_new)      // M: what is left between P and S
+     if E = NIL                    // Myers gave up
+         E <- "one change: all of" M_old -> "all of" M_new
+     return P, E, S
+     ```)
+     ```
+
+     Four spaces indent a level. Keywords (`if`, `while`, `for`, `return`, ...) turn bold,
+     NAMES-WITH-CAPS turn into small-caps procedures, other words are italic variables,
+     `"words in quotes"` are upright prose, `x_i` is a subscript, NIL/TRUE/FALSE are
+     constants, and `//` starts a comment.
+
+     Keep it high level, as the book does: one line per step of the idea, in words and
+     notation, usually 5 to 15 lines. It is not a translation of the code: leave out index
+     loops, bounds checks, error handling and names that only matter to the program. For
+     example, "P ← the longest common prefix of old and new", not the loop that finds it.
+   - Diagram: render it to PNG, for example with Graphviz (`dot -Tpng -o FILE`).
+2. Then set a one-sentence `"reply"` and `"status": "done"`. Do not change `artifact`.
+
+When ribbon runs in Rex, it opens the file in a popup as soon as the note is done; `E` on the
+note opens it again. Outside Rex it shows the path, and `ribbon view FILE` shows it.
+
 ## Guided tour
 
 When the person asks for a tour or a walkthrough of a change, or after a change that touches

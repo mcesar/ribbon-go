@@ -81,8 +81,11 @@ const help = "ribbon - side-by-side diff with IntelliJ-style ribbons (Kitty grap
 	"    ribbon PATH OLD-FILE OLD-HEX OLD-MODE NEW-FILE NEW-HEX NEW-MODE [NEW-PATH INFO]\n" +
 	"                                          (as GIT_EXTERNAL_DIFF)\n" +
 	"    ribbon send COMMAND ...               control a ribbon started with --listen (below)\n" +
-	"    ribbon wait [--notes] [--timeout S]   wait for a question asked with ? (for Claude, in the\n" +
+	"    ribbon wait [--notes] [--timeout S]   wait for a question asked with ? or an explain\n" +
+	"                                          request made with E (for Claude, in the\n" +
 	"                                          background), print it, and exit\n" +
+	"    ribbon view FILE                      show the file of an explain request: a PNG as an\n" +
+	"                                          image, other files with colors in less\n" +
 	"\n" +
 	"    Git mode passes everything it does not know to `git diff`: commits and ranges,\n" +
 	"    --cached, and pathspecs after --. For example:\n" +
@@ -1162,6 +1165,16 @@ func topOrDot() string {
 	return top
 }
 
+// explainFormat says what to write into an explain request's file.
+func explainFormat(top, artifact string) string {
+	if strings.HasSuffix(artifact, "-diagram.png") {
+		return "a diagram of the lines (for example Graphviz: dot -Tpng)"
+	}
+	template := filepath.Join(top, notes.ExplainDir, notes.TemplateName)
+	return fmt.Sprintf("high-level pseudo code of the lines (the idea in 5 to 15 steps, not a translation of the code) in the style of Cormen's Introduction to Algorithms, typeset with Typst: "+
+		"write a .typ file that imports %s (its first lines show the syntax), then run typst compile --ppi 200 FILE.typ on it to this PNG", template)
+}
+
 // wait is `ribbon wait [--notes] [--timeout SECONDS]`: block until the person asks a question
 // in ribbon (`?`), then print the open questions and exit. A Claude session runs it in the
 // background, so a question wakes it with the context of the code it wrote. `--notes` also
@@ -1195,7 +1208,7 @@ func wait(arguments []string) (_ int, err error) {
 			_ = os.WriteFile(heartbeat, []byte(strconv.Itoa(os.Getpid())), 0o666)
 		}
 		all, _ := notes.Load(file, true)
-		open := slices.Collect(it.Filter(slices.Values(all), func(n notes.Note) bool { return n.IsOpen() && (anyNote || n.IsQuestion()) }))
+		open := slices.Collect(it.Filter(slices.Values(all), func(n notes.Note) bool { return n.IsOpen() && (anyNote || n.IsAsk()) }))
 		if len(open) > 0 {
 			for i := range open {
 				note := &open[i]
@@ -1209,14 +1222,25 @@ func wait(arguments []string) (_ int, err error) {
 					side = " (old side)"
 				}
 				what := "note"
-				if note.IsQuestion() {
-					what = "question"
+				if note.IsAsk() {
+					what = note.Kind
 				}
 				id := cmp.Or(note.ID, "?")
 				fmt.Printf("%s %s on %s:%s%s: %s\n", what, id, note.Path, lines, side, note.Summary)
+				if note.IsExplain() && note.Artifact != "" {
+					top := topOrDot()
+					if strings.HasSuffix(note.Artifact, "-pseudo.png") {
+						template := filepath.Join(top, notes.ExplainDir, notes.TemplateName)
+						if os.MkdirAll(filepath.Dir(template), 0o777) == nil {
+							_ = os.WriteFile(template, notes.PseudoTemplate, 0o666)
+						}
+					}
+					fmt.Printf("  First write %s: %s. Then set a one-sentence reply and \"status\": \"done\". ribbon opens it in a Rex popup.\n",
+						filepath.Join(top, note.Artifact), explainFormat(top, note.Artifact))
+				}
 			}
 			// A viewer shows these as being answered after this process (and its heartbeat) ends.
-			ids := slices.Collect(it.FilterMap(slices.Values(open), func(n notes.Note) (string, bool) { return n.ID, n.IsQuestion() && n.ID != "" }))
+			ids := slices.Collect(it.FilterMap(slices.Values(open), func(n notes.Note) (string, bool) { return n.ID, n.IsAsk() && n.ID != "" }))
 			_ = os.WriteFile(notes.AnsweringFile(file), []byte(strings.Join(ids, "\n")), 0o666)
 			fmt.Printf("Answer in %s: set the reply and \"status\": \"done\", then run ribbon wait again.\n", file)
 			return 0, nil
@@ -1356,6 +1380,9 @@ func run() (_ int, err error) {
 	}
 	if len(arguments) > 0 && arguments[0] == "wait" {
 		return wait(arguments[1:])
+	}
+	if len(arguments) > 0 && arguments[0] == "view" {
+		return view(arguments[1:])
 	}
 	options := try.E1(parseArgs())
 	if options == nil {

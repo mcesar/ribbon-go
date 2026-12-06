@@ -62,7 +62,7 @@ func TestMatchesFixtureCases(t *testing.T) {
 					want = append(want, HelpRow{Key: *r[0], HasKey: true, Text: *r[1]})
 				}
 			}
-			if got := HelpRows(filter); !slices.Equal(got, want) {
+			if got := withoutGoOnlyKeys(HelpRows(filter)); !slices.Equal(got, want) {
 				t.Errorf("HelpRows(%q) = %v, want %v", filter, got, want)
 			}
 		case "bar":
@@ -79,4 +79,20 @@ func TestMatchesFixtureCases(t *testing.T) {
 			t.Fatalf("unknown case %s", fixture.Field[string](t, c, "f"))
 		}
 	}
+}
+
+// goOnlyKeys are keys the Rust ribbon, which made the fixtures, does not have.
+var goOnlyKeys = []string{"E"}
+
+// withoutGoOnlyKeys drops the rows of goOnlyKeys, and group titles left with no keys.
+func withoutGoOnlyKeys(rows []HelpRow) []HelpRow {
+	rows = slices.DeleteFunc(rows, func(r HelpRow) bool { return slices.Contains(goOnlyKeys, r.Key) })
+	var out []HelpRow
+	for i, r := range rows {
+		if !r.HasKey && (i+1 == len(rows) || !rows[i+1].HasKey) {
+			continue
+		}
+		out = append(out, r)
+	}
+	return out
 }

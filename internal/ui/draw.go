@@ -312,7 +312,7 @@ func drawNoteRow(buf *Buffer, area Rect, codeX uint16, app *App, index, part int
 	}
 	spans := []Span{Styled(bar, panel.WithFg(accent)), Styled(text, style)}
 	// An open question: say whether a Claude session is there to answer it.
-	if kind == notes.Title && note.IsQuestion() && note.IsOpen() && index < app.labelStart {
+	if kind == notes.Title && note.IsAsk() && note.IsOpen() && index < app.labelStart {
 		if app.answered(note) {
 			spans = append(spans, Styled(fmt.Sprintf(" · %c Claude is answering", spinner()), panel.WithFg(Green)))
 		} else {
@@ -513,6 +513,8 @@ func drawStatus(buf *Buffer, area Rect, app *App, file int) {
 				message = fmt.Sprintf(" %s · summary (optional): %s█   Enter post  Esc cancel", review.verdict.Name(), review.summary)
 			}
 		}
+	case app.explainMenu:
+		message = " explain with:  p pseudo code  d diagram   Esc cancel"
 	case app.visual && app.notice == nil:
 		lines := app.selectedLines()
 		tourKeys := ""
@@ -523,7 +525,7 @@ func drawStatus(buf *Buffer, area Rect, app *App, file int) {
 		if app.browse {
 			changeKeys = ""
 		}
-		message = fmt.Sprintf(" VISUAL %d %s   %sj/k extend  o other end  J/K move  y copy  a note  ? ask  %se edit  Esc cancel", lines, plural(lines, "line"), tourKeys, changeKeys)
+		message = fmt.Sprintf(" VISUAL %d %s   %sj/k extend  o other end  J/K move  y copy  a note  ? ask  E explain  %se edit  Esc cancel", lines, plural(lines, "line"), tourKeys, changeKeys)
 	case app.copyMenu:
 		message = " copy:  p path  a absolute path  f file name  l path:line  c change   Esc cancel"
 	case app.noteDraft != nil:
@@ -624,7 +626,7 @@ func (a *App) statusPieces(file int, style Style) []piece {
 		switch n := &real[i]; {
 		case n.IsUndecided():
 			undecided++
-		case n.IsOpen() && n.IsQuestion():
+		case n.IsOpen() && n.IsAsk():
 			questions++
 		case n.IsOpen():
 			open++

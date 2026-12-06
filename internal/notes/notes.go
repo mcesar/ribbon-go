@@ -15,6 +15,7 @@ package notes
 
 import (
 	"cmp"
+	_ "embed"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
@@ -45,8 +46,13 @@ type Note struct {
 	Author    string
 	Status    string
 	Reply     string
-	// "question" for a question to the session that wrote the code; "" for a note.
+	// "question" for a question to the session that wrote the code, "explain" for a request
+	// for pseudo code or a diagram of the lines; "" for a note.
 	Kind string
+	// Artifact is the file Claude writes for an explain request, relative to the top of the
+	// repository: ribbon names it when it asks. "" for other notes, or when the path is not
+	// directly in ExplainDir.
+	Artifact string
 	// From the notes file, so it can be deleted. Notes from `--agent-context` can't.
 	Editable bool
 }
@@ -70,6 +76,43 @@ func (n *Note) IsUndecided() bool {
 
 // IsQuestion is true for a note of kind "question".
 func (n *Note) IsQuestion() bool { return n.Kind == "question" }
+
+// IsExplain is true for a request for pseudo code or a diagram (kind "explain").
+func (n *Note) IsExplain() bool { return n.Kind == "explain" }
+
+// IsAsk is true for a question or an explain request: `ribbon wait` hands both to the
+// session that wrote the code.
+func (n *Note) IsAsk() bool { return n.IsQuestion() || n.IsExplain() }
+
+// ExplainDir is where Claude writes the files for explain requests, under the top of the
+// repository. ribbon opens a viewer on these files, so it takes no path outside it.
+const ExplainDir = ".ribbon/explain"
+
+// ExplainFile is the PNG to write for an explain request: typeset pseudo code, or a diagram.
+func ExplainFile(id string, diagram bool) string {
+	if diagram {
+		return ExplainDir + "/" + id + "-diagram.png"
+	}
+	return ExplainDir + "/" + id + "-pseudo.png"
+}
+
+// PseudoTemplate is the Typst template for pseudo code in the style of Cormen et al.,
+// Introduction to Algorithms. `ribbon wait` writes it into ExplainDir as TemplateName.
+//
+//go:embed clrs.typ
+var PseudoTemplate []byte
+
+// TemplateName is the file name of PseudoTemplate in ExplainDir.
+const TemplateName = "clrs.typ"
+
+// artifactPath is the path when it is a file directly in ExplainDir, or "".
+func artifactPath(path string) string {
+	clean := filepath.ToSlash(filepath.Clean(path))
+	if dir, name := filepath.Split(clean); strings.TrimSuffix(dir, "/") != ExplainDir || name == "" {
+		return ""
+	}
+	return clean
+}
 
 // IsFinding is true for a note that a code review wrote.
 func (n *Note) IsFinding() bool { return n.Author == "review" }
@@ -169,6 +212,7 @@ type annotation struct {
 	Status    string         `json:"status,omitzero"`
 	Kind      string         `json:"kind,omitzero"`
 	Reply     string         `json:"reply,omitzero"`
+	Artifact  string         `json:"artifact,omitzero"`
 	Other     jsontext.Value `json:",embed"`
 }
 
@@ -215,6 +259,7 @@ func Parse(text string, editable bool) ([]Note, error) {
 				Status:    blank(a.Status),
 				Reply:     blank(a.Reply),
 				Kind:      blank(a.Kind),
+				Artifact:  artifactPath(a.Artifact),
 				Editable:  editable,
 			}
 			// A note with both ranges sits on the new side.
@@ -306,6 +351,7 @@ func Add(path string, note *Note) error {
 		Author:    note.Author,
 		Status:    note.Status,
 		Kind:      note.Kind,
+		Artifact:  note.Artifact,
 	}
 	if note.OldSide {
 		a.OldRange = &note.Range
@@ -436,8 +482,8 @@ type Row struct {
 // Rows are the rows a note takes on screen, `width` columns wide.
 func Rows(note *Note, cols int) []Row {
 	title := cmp.Or(note.Author, "note")
-	if note.IsQuestion() {
-		title = "question"
+	if note.IsAsk() {
+		title = note.Kind
 	}
 	if state, ok := note.State(); ok {
 		title += " · " + state

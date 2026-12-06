@@ -823,7 +823,7 @@ func (a *App) spinning() bool {
 	if a.job != nil || agePending {
 		return true
 	}
-	return slices.ContainsFunc(a.notes, func(n notes.Note) bool { return n.IsQuestion() && n.IsOpen() && a.answered(&n) })
+	return slices.ContainsFunc(a.notes, func(n notes.Note) bool { return n.IsAsk() && n.IsOpen() && a.answered(&n) })
 }
 
 // answered is true when a Claude session listens, or took this question and works on the

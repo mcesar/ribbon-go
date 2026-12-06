@@ -155,6 +155,7 @@ func (a *App) loadNotes() {
 		}
 	}
 	a.notes = loaded
+	a.openAnswered()
 	a.labelStart = len(a.notes)
 	a.loadTour()
 	a.addLabels()
@@ -513,6 +514,19 @@ func (a *App) startNote() { a.startDraft(false) }
 
 // startDraft: `a` writes a note; `?` asks a question.
 func (a *App) startDraft(question bool) {
+	draft, ok := a.draftTarget()
+	if !ok {
+		a.say("select lines, or scroll to a change, to add a note")
+		return
+	}
+	draft.question = question
+	a.noteDraft = draft
+	writeOut(keysTyping)
+}
+
+// draftTarget is where a note goes: the selected lines, or the line `e` would open. False
+// when there is no such line.
+func (a *App) draftTarget() (*Draft, bool) {
 	var file, first, last int
 	var oldSide, ok bool
 	if a.selection != nil {
@@ -531,14 +545,12 @@ func (a *App) startDraft(question bool) {
 		file, oldSide, first, last, ok = f, false, line, line, true
 	}
 	if !ok {
-		a.say("select lines, or scroll to a change, to add a note")
-		return
+		return nil, false
 	}
 	diff := &a.files[file].diff
 	lines := diff.lines(oldSide)
 	if last >= len(lines) {
-		a.say("no line here for a note")
-		return
+		return nil, false
 	}
 	// The screen row of the last line, so the editor does not cover it.
 	var lineY *uint16
@@ -547,8 +559,7 @@ func (a *App) startDraft(question bool) {
 			lineY = new(a.sideArea(pane).Y + uint16(row-top))
 		}
 	}
-	a.noteDraft = &Draft{path: diff.name(oldSide), oldSide: oldSide, rng: [2]int{first + 1, last + 1}, anchor: lines[last], lineY: lineY, question: question}
-	writeOut(keysTyping)
+	return &Draft{path: diff.name(oldSide), oldSide: oldSide, rng: [2]int{first + 1, last + 1}, anchor: lines[last], lineY: lineY}, true
 }
 
 // applyDraftKey is typing a note. Enter saves; Shift-Enter (or Alt-Enter, or Ctrl-J, for
@@ -635,25 +646,33 @@ func (a *App) saveDraft(postNow bool) {
 	if draft.question {
 		note.Kind = "question"
 	}
-	if err := notes.Add(a.notesFile, &note); err != nil {
+	if err := a.addNote(&note); err != nil {
 		// Keep the text, so nothing typed is lost.
 		a.noteDraft = draft
 		a.say(err.Error())
 		return
 	}
-	a.closeDraft()
+	writeOut(keysTyped)
 	if draft.question {
 		a.say("question saved: a Claude session that runs `ribbon wait` answers it under the lines")
 	} else {
 		a.say(fmt.Sprintf("note saved in %s", a.notesFile))
 	}
+	if a.pickedNote != nil && postNow {
+		a.postNow(*a.pickedNote)
+	}
+}
+
+// addNote writes a note to the notes file, shows it, and picks it.
+func (a *App) addNote(note *notes.Note) error {
+	if err := notes.Add(a.notesFile, note); err != nil {
+		return err
+	}
 	a.selection = nil
 	a.loadNotes()
 	a.rebuild(a.stream.wrap)
 	a.pickNoteID(note.ID)
-	if a.pickedNote != nil && postNow {
-		a.postNow(*a.pickedNote)
-	}
+	return nil
 }
 
 // pickNoteID picks the note with the id, or none when there is no such note.

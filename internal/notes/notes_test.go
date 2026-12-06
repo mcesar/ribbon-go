@@ -129,3 +129,28 @@ func TestPlacesNotesByTheirAnchorText(t *testing.T) {
 		t.Errorf("wrap = %q", got)
 	}
 }
+
+func TestExplainRequestsKeepTheirFileOnlyInsideTheExplainFolder(t *testing.T) {
+	defer try.F(t.Fatal)
+	dir := t.TempDir()
+	path := NotesFile(dir)
+	note := Note{ID: "n1", Path: "a.go", Range: [2]int{1, 2}, Summary: "Show a diagram of these lines.",
+		Author: "you", Status: "open", Kind: "explain", Artifact: ExplainFile("n1", true), Editable: true}
+	try.E(Add(path, &note))
+	loaded := try.E1(Load(path, true))
+	if got := loaded[0]; got.Artifact != ".ribbon/explain/n1-diagram.png" || !got.IsAsk() || !got.IsExplain() || !got.IsOpen() {
+		t.Fatalf("loaded %+v", got)
+	}
+	for artifact, want := range map[string]string{
+		".ribbon/explain/n1.md":         ".ribbon/explain/n1.md",
+		"./.ribbon/explain/n1.md":       ".ribbon/explain/n1.md",
+		".ribbon/explain/../notes.json": "",
+		"/tmp/.ribbon/explain/n1.png":   "",
+		".ribbon/explain/":              "",
+		"src/main.go":                   "",
+	} {
+		if got := artifactPath(artifact); got != want {
+			t.Errorf("artifactPath(%q) = %q, want %q", artifact, got, want)
+		}
+	}
+}

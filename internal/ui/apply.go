@@ -59,6 +59,10 @@ func (a *App) apply(event uv.Event, page, maxPosition int) *Outcome {
 			a.applyCopyMenu(key)
 			return nil
 		}
+		if a.explainMenu {
+			a.applyExplainMenu(key)
+			return nil
+		}
 	}
 	if a.historyList != nil && isKey {
 		a.applyHistoryList(key)
@@ -214,6 +218,8 @@ func (a *App) applyKey(key uv.Key, page, maxPosition int) *Outcome {
 		a.copySelection()
 	case char == 'y':
 		a.copyMenu = true
+	case char == 'E':
+		a.explain()
 	case char == 'n' && a.search != nil:
 		a.stepMatch(true)
 	case (char == 'N' || char == 'p') && a.search != nil:

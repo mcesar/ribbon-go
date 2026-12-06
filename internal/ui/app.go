@@ -1108,6 +1108,11 @@ type App struct {
 	wrap bool
 	// copyMenu: `y` without a selection: the next key picks what to copy.
 	copyMenu bool
+	// explainMenu: after `E`, the next key picks pseudo code or a diagram.
+	explainMenu bool
+	// asked is the ids of the explain requests made in this ribbon whose files have not
+	// opened yet.
+	asked map[string]bool
 	// pendingEdit is a file and line (zero-based) to open in the editor after this event.
 	pendingEdit *pendingEdit
 	// pickedChange is the change n/N moved to last, by index.
