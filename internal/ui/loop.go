@@ -193,6 +193,23 @@ type imageKey struct {
 	view       ribbons.View
 }
 
+// viewer is the event loop's state: the app, and what the loop keeps between frames.
+type viewer struct {
+	t          *uv.Terminal
+	term       *Terminal
+	app        *App
+	settings   Settings
+	graphics   Graphics
+	highlights *highlighting
+	// lastImage is what the ribbon image on screen was drawn for; nil when none shows.
+	lastImage    *imageKey
+	notesChecked time.Time
+	spun         time.Time
+	statusAge    *string
+}
+
+// eventLoop draws a frame, waits for input or a background result, and handles it, until
+// the person quits.
 func eventLoop(t *uv.Terminal, diffs []FileDiff, settings Settings, graphics Graphics, terminalColors termcolors.TermColors) (Outcome, error) {
 	term, err := NewTerminal(t)
 	if err != nil {
@@ -202,6 +219,39 @@ func eventLoop(t *uv.Terminal, diffs []FileDiff, settings Settings, graphics Gra
 	for i, d := range diffs {
 		files[i] = newFileState(d)
 	}
+	v := &viewer{
+		t:            t,
+		term:         term,
+		app:          newApp(files, settings, terminalColors),
+		settings:     settings,
+		graphics:     graphics,
+		highlights:   spawnHighlighting(files, settings.Highlighter),
+		notesChecked: time.Now(),
+		spun:         time.Now(),
+	}
+	defer func() { v.highlights.close() }()
+	for {
+		page, maxPosition, err := v.drawFrame()
+		if err != nil {
+			return Quit, err
+		}
+		next := v.waitForEvent()
+		if next == nil {
+			continue
+		}
+		out, err := v.handleEvents(next, page, maxPosition)
+		if err != nil {
+			return Quit, err
+		}
+		if out != nil {
+			return *out, nil
+		}
+	}
+}
+
+// newApp is the app at start: the files, notes, reviewed marks, blame and coverage, on the
+// first change, or where the last ribbon was after `Ctrl-R`.
+func newApp(files []*FileState, settings Settings, terminalColors termcolors.TermColors) *App {
 	var found []moves.Move
 	if settings.Moved {
 		found = markMoves(files)
@@ -212,8 +262,6 @@ func eventLoop(t *uv.Terminal, diffs []FileDiff, settings Settings, graphics Gra
 		context, panes = model.NoContext, NewPane
 	}
 	stream := newStream(files, context, map[foldKey]bool{}, 0, nil, false)
-	highlights := spawnHighlighting(files, settings.Highlighter)
-	defer func() { highlights.close() }()
 	maxWidth, numberWidth := measure(files)
 	position := 0
 	if starts := stream.changeStarts(settings.ScrollOff); len(starts) > 0 {
@@ -264,15 +312,6 @@ func eventLoop(t *uv.Terminal, diffs []FileDiff, settings Settings, graphics Gra
 		app.binary, app.binaryTime = self, written
 	}
 	app.reviewed = reviewed.Load(app.reviewedFile)
-	// reloadFiles is false when diffs is empty and nothing changed.
-	reloadFiles := func(diffs []FileDiff) bool {
-		if !app.reload(diffs) {
-			return false
-		}
-		highlights.close()
-		highlights = spawnHighlighting(app.files, settings.Highlighter)
-		return true
-	}
 	app.loadNotes()
 	app.markReviewed()
 	app.spawnBlame()
@@ -289,245 +328,292 @@ func eventLoop(t *uv.Terminal, diffs []FileDiff, settings Settings, graphics Gra
 		_ = os.Unsetenv(RestoreEnv)
 		app.restoreState(path)
 	}
-	var lastImage *imageKey
-	notesChecked := time.Now()
-	spun := time.Now()
-	var statusAge *string
+	return app
+}
 
-	for {
-		w, h, err := term.Size()
-		if err != nil {
-			return Quit, err
-		}
-		area := NewRect(0, 0, w, h)
-		app.setUnified(app.layoutMode == Unified || (app.layoutMode != Split && area.Width < autoUnifiedBelow))
-		parts := layout(area, app.panes)
-		bodyRows := int(parts.left.Height)
-		// Wrapping follows the width of the code on screen. Both sides have the same width, so
-		// they wrap at the same width.
-		shownSide := parts.left
-		if app.panes == NewPane {
-			shownSide = parts.right
-		}
-		app.codeWidth = int(satSub16(shownSide.Width, app.numberWidth+1))
-		columns := app.codeWidth
-		wrapWidth := 0
-		if app.wrap {
-			wrapWidth = columns
-		}
-		// Notes wrap at the width of the code, after their two-column bar.
-		noteWidth := max(columns-2, 0)
-		if wrapWidth != app.stream.wrap || (noteWidth != app.noteWidth && len(app.notes) > 0) {
-			app.noteWidth = noteWidth
-			app.rebuild(wrapWidth)
-		}
+// reloadFiles shows new diffs, and colors them again. It is false when diffs is empty and
+// nothing changed.
+func (v *viewer) reloadFiles(diffs []FileDiff) bool {
+	if !v.app.reload(diffs) {
+		return false
+	}
+	v.highlights.close()
+	v.highlights = spawnHighlighting(v.app.files, v.settings.Highlighter)
+	return true
+}
+
+// drawFrame lays out the screen for its size, draws it, and places the ribbon image. It
+// returns the rows in a page and the last scroll position, for the keys.
+func (v *viewer) drawFrame() (page, maxPosition int, err error) {
+	app := v.app
+	w, h, err := v.term.Size()
+	if err != nil {
+		return 0, 0, err
+	}
+	area := NewRect(0, 0, w, h)
+	app.setUnified(app.layoutMode == Unified || (app.layoutMode != Split && area.Width < autoUnifiedBelow))
+	parts := layout(area, app.panes)
+	bodyRows := int(parts.left.Height)
+	// Wrapping follows the width of the code on screen. Both sides have the same width, so
+	// they wrap at the same width.
+	shownSide := parts.left
+	if app.panes == NewPane {
+		shownSide = parts.right
+	}
+	app.codeWidth = int(satSub16(shownSide.Width, app.numberWidth+1))
+	columns := app.codeWidth
+	wrapWidth := 0
+	if app.wrap {
+		wrapWidth = columns
+	}
+	// Notes wrap at the width of the code, after their two-column bar.
+	noteWidth := max(columns-2, 0)
+	if wrapWidth != app.stream.wrap || (noteWidth != app.noteWidth && len(app.notes) > 0) {
 		app.noteWidth = noteWidth
-		if app.restoreTop != nil {
-			app.placeRestoredTop()
-		}
-		app.editorColumns = noteEditorColumns(area)
-		app.helpHeight = max(max(int(area.Height)-6, 0), 1)
-		app.screen = area
-		maxPosition := app.stream.scroll.MaxPosition(bodyRows)
-		app.position = min(app.position, maxPosition)
-		leftTop, rightTop := app.stream.scroll.Tops(app.position)
-		cellWidth, cellHeight := cellPixels(area.Width, area.Height)
-		view := ribbons.View{LeftTop: leftTop, RightTop: rightTop, Columns: parts.ribbons.Width, Rows: parts.ribbons.Height, CellWidth: cellWidth, CellHeight: cellHeight}
-		file := app.currentFile()
-		app.sides = [2]Rect{parts.left, parts.right}
-		app.bodyRows = bodyRows
+		app.rebuild(wrapWidth)
+	}
+	app.noteWidth = noteWidth
+	if app.restoreTop != nil {
+		app.placeRestoredTop()
+	}
+	app.editorColumns = noteEditorColumns(area)
+	app.helpHeight = max(max(int(area.Height)-6, 0), 1)
+	app.screen = area
+	maxPosition = app.stream.scroll.MaxPosition(bodyRows)
+	app.position = min(app.position, maxPosition)
+	leftTop, rightTop := app.stream.scroll.Tops(app.position)
+	cellWidth, cellHeight := cellPixels(area.Width, area.Height)
+	view := ribbons.View{LeftTop: leftTop, RightTop: rightTop, Columns: parts.ribbons.Width, Rows: parts.ribbons.Height, CellWidth: cellWidth, CellHeight: cellHeight}
+	file := app.currentFile()
+	app.sides = [2]Rect{parts.left, parts.right}
+	app.bodyRows = bodyRows
 
-		emphasis := app.ribbonEmphasis()
-		err = term.Draw(func(buf *Buffer) {
-			drawSide(buf, parts.left, leftTop, app, true)
-			drawSide(buf, parts.right, rightTop, app, false)
-			// Pin the current file's title over the first row, like a pull request page.
-			if sticky, ok := app.stickyFile(); ok {
-				for i, title := range app.sides {
-					oldSide := i == 0
-					title.Height = 1
-					drawFileTitle(buf, title, app, sticky, oldSide, app.isSelected(oldSide, app.headerRow(sticky, oldSide)))
-				}
+	emphasis := app.ribbonEmphasis()
+	err = v.term.Draw(func(buf *Buffer) {
+		drawSide(buf, parts.left, leftTop, app, true)
+		drawSide(buf, parts.right, rightTop, app, false)
+		// Pin the current file's title over the first row, like a pull request page.
+		if sticky, ok := app.stickyFile(); ok {
+			for i, title := range app.sides {
+				oldSide := i == 0
+				title.Height = 1
+				drawFileTitle(buf, title, app, sticky, oldSide, app.isSelected(oldSide, app.headerRow(sticky, oldSide)))
 			}
-			drawRibbons(buf, parts.ribbons, app.stream.blocks, emphasis, view, graphics, app.theme)
-			drawStatus(buf, parts.status, app, file)
-			if app.noteList != nil {
-				drawNoteList(buf, area, app, *app.noteList)
-			}
-			if app.repeatList != nil {
-				drawRepeatList(buf, area, app, app.repeatList.group, app.repeatList.selected)
-			}
-			if app.historyList != nil {
-				drawHistoryList(buf, area, app, app.historyList.rows, app.historyList.selected)
-			}
-			if app.picker != nil {
-				drawPicker(buf, area, app, *app.picker)
-			}
-			if app.noteDraft != nil {
-				drawNoteEditor(buf, area, app, app.noteDraft)
-			}
-			if app.definition != nil {
-				drawDefinition(buf, area, app, app.definition)
-			}
-			if app.help != nil {
-				drawHelp(buf, area, app, *app.help)
-			}
-		})
-		if err != nil {
-			return Quit, err
 		}
+		drawRibbons(buf, parts.ribbons, app.stream.blocks, emphasis, view, v.graphics, app.theme)
+		drawStatus(buf, parts.status, app, file)
+		if app.noteList != nil {
+			drawNoteList(buf, area, app, *app.noteList)
+		}
+		if app.repeatList != nil {
+			drawRepeatList(buf, area, app, app.repeatList.group, app.repeatList.selected)
+		}
+		if app.historyList != nil {
+			drawHistoryList(buf, area, app, app.historyList.rows, app.historyList.selected)
+		}
+		if app.picker != nil {
+			drawPicker(buf, area, app, *app.picker)
+		}
+		if app.noteDraft != nil {
+			drawNoteEditor(buf, area, app, app.noteDraft)
+		}
+		if app.definition != nil {
+			drawDefinition(buf, area, app, app.definition)
+		}
+		if app.help != nil {
+			drawHelp(buf, area, app, *app.help)
+		}
+	})
+	if err != nil {
+		return 0, 0, err
+	}
+	if v.graphics == Kitty {
+		if err := v.placeImage(parts.ribbons, view, emphasis); err != nil {
+			return 0, 0, err
+		}
+	}
+	return max(bodyRows, 1), maxPosition, nil
+}
 
-		if graphics == Kitty {
-			// The lists cover the ribbon column, so the image comes down while one is open.
-			var wanted *imageKey
-			if app.picker == nil && app.noteList == nil && app.noteDraft == nil && app.repeatList == nil && app.historyList == nil && app.help == nil && app.definition == nil {
-				wanted = &imageKey{app.wholeFile, app.generation, view}
+// placeImage draws the ribbon image with Kitty graphics when it changed. The lists cover the
+// ribbon column, so the image comes down while one is open.
+func (v *viewer) placeImage(area Rect, view ribbons.View, emphasis []ribbons.Emphasis) error {
+	app := v.app
+	var wanted *imageKey
+	if app.picker == nil && app.noteList == nil && app.noteDraft == nil && app.repeatList == nil && app.historyList == nil && app.help == nil && app.definition == nil {
+		wanted = &imageKey{app.wholeFile, app.generation, view}
+	}
+	if samePtr(wanted, v.lastImage) {
+		return nil
+	}
+	if wanted != nil && view.Columns > 0 && view.Rows > 0 {
+		if pixmap, ok := ribbons.Rasterize(app.stream.blocks, emphasis, view, &app.theme.ribbons); ok {
+			writeOut(keepCursor(ribbons.KittyPlace(pixmap, area.X, area.Y, view)))
+		}
+	} else {
+		writeOut(ribbons.KittyDelete())
+	}
+	if err := flushOut(); err != nil {
+		return err
+	}
+	v.lastImage = wanted
+	return nil
+}
+
+// waitForEvent waits for input and returns it; or returns nil when a background result
+// (syntax colors, blame, a reload, a notes change, a `ribbon send` command) needs a new frame.
+func (v *viewer) waitForEvent() uv.Event {
+	app, settings := v.app, v.settings
+	for {
+		// Claude, or a person in another terminal, can change the notes file at any time.
+		if time.Since(v.notesChecked) >= time.Second {
+			v.notesChecked = time.Now()
+			if v.notesChanged() {
+				return nil
 			}
-			if !samePtr(wanted, lastImage) {
-				if wanted != nil && view.Columns > 0 && view.Rows > 0 {
-					if pixmap, ok := ribbons.Rasterize(app.stream.blocks, emphasis, view, &app.theme.ribbons); ok {
-						writeOut(keepCursor(ribbons.KittyPlace(pixmap, parts.ribbons.X, parts.ribbons.Y, view)))
-					}
+		}
+		if next := nextEvent(v.t, 50*time.Millisecond); next != nil {
+			return next
+		}
+		if app.job != nil {
+			select {
+			case finish, ok := <-app.job.done:
+				label := app.job.label
+				app.job = nil
+				if ok {
+					finish(app)
 				} else {
-					writeOut(ribbons.KittyDelete())
+					// The goroutine died (a panic) without an answer.
+					app.say(fmt.Sprintf("failed while %s", label))
 				}
-				if err := flushOut(); err != nil {
-					return Quit, err
-				}
-				lastImage = wanted
+				return nil
+			default:
 			}
 		}
-
-		// Wait for input or for syntax colors, then handle everything already queued before
-		// drawing again, so a wheel burst draws once.
-		var next uv.Event
-	wait:
-		for next == nil {
-			// Claude, or a person in another terminal, can change the notes file at any time.
-			if time.Since(notesChecked) >= time.Second {
-				notesChecked = time.Now()
-				if app.refreshNotes() || app.checkNewBuild() {
-					break
-				}
-				// The status line shows whether Claude waits, and how old the changes are.
-				waiting := notes.ClaudeWaiting(app.notesFile)
-				answering := notes.Answering(app.notesFile)
-				if !maps.Equal(answering, app.answering) {
-					app.answering = answering
-					break
-				}
-				var age *string
-				if app.watching {
-					age = new(statusAgo(app.updated))
-				}
-				if waiting != app.claudeWaiting || !samePtr(age, statusAge) {
-					app.claudeWaiting = waiting
-					statusAge = age
-					break
-				}
-			}
-			if next = nextEvent(t, 50*time.Millisecond); next != nil {
+		if age, ok := tryRecv(app.ages); ok {
+			app.definitionAges[age.key] = age.commit
+			return nil
+		}
+		if app.spinning() && time.Since(v.spun) >= 100*time.Millisecond {
+			v.spun = time.Now()
+			return nil
+		}
+		if done, ok := tryRecv(v.highlights.results); ok {
+			app.files[done.file].tokens[done.side] = done.tokens
+			return nil
+		}
+		if diffs, ok := tryRecv(settings.Reloads); ok {
+			v.reloadFiles(diffs)
+			return nil
+		}
+		if b, ok := tryRecv(app.blames); ok {
+			app.takeBlame(b.name, b.blame)
+			return nil
+		}
+		if line, ok := tryRecv(settings.Checks); ok {
+			app.checks = new(line)
+			return nil
+		}
+		if request, ok := tryRecv(settings.Commands); ok {
+			// The client gave up on it (the editor was open): doing it now would surprise.
+			if time.Now().After(request.Deadline) {
 				continue
 			}
-			if app.job != nil {
-				select {
-				case finish, ok := <-app.job.done:
-					label := app.job.label
-					app.job = nil
-					if ok {
-						finish(app)
-					} else {
-						// The goroutine died (a panic) without an answer.
-						app.say(fmt.Sprintf("failed while %s", label))
-					}
-					break wait
-				default:
-				}
+			select {
+			case request.Reply <- v.runCommand(request.Command):
+			default:
 			}
-			if age, ok := tryRecv(app.ages); ok {
-				app.definitionAges[age.key] = age.commit
-				break
+			return nil
+		}
+	}
+}
+
+// notesChanged reads the notes file and the status line's facts again, and says whether
+// anything on screen changed.
+func (v *viewer) notesChanged() bool {
+	app := v.app
+	if app.refreshNotes() || app.checkNewBuild() {
+		return true
+	}
+	// The status line shows whether Claude waits, and how old the changes are.
+	waiting := notes.ClaudeWaiting(app.notesFile)
+	answering := notes.Answering(app.notesFile)
+	if !maps.Equal(answering, app.answering) {
+		app.answering = answering
+		return true
+	}
+	var age *string
+	if app.watching {
+		age = new(statusAgo(app.updated))
+	}
+	if waiting != app.claudeWaiting || !samePtr(age, v.statusAge) {
+		app.claudeWaiting = waiting
+		v.statusAge = age
+		return true
+	}
+	return false
+}
+
+// runCommand does a `ribbon send` command. Reload reads the diff again here, because only
+// the loop can restart the highlighter.
+func (v *viewer) runCommand(command listen.Command) listen.Reply {
+	app := v.app
+	switch {
+	case command.Kind != listen.Reload:
+		return app.command(command)
+	case v.settings.LoadAgain == nil:
+		return listen.Error("this diff came from a patch or from git's temporary files; it can't be read again")
+	}
+	changed := v.reloadFiles(v.settings.LoadAgain())
+	app.loadNotes()
+	app.rebuild(app.stream.wrap)
+	if !changed {
+		return listen.Error("no changes now; the view keeps the old ones")
+	}
+	return listen.Ok(struct {
+		Files int `json:"files"`
+	}{len(app.files)})
+}
+
+// handleEvents applies next and every event already queued after it, so a wheel burst draws
+// once. It returns the outcome when the person quits.
+func (v *viewer) handleEvents(next uv.Event, page, maxPosition int) (*Outcome, error) {
+	app := v.app
+	for next != nil {
+		if _, ok := next.(uv.WindowSizeEvent); ok {
+			resized, err := v.term.Autoresize()
+			if err != nil {
+				return nil, err
 			}
-			if app.spinning() && time.Since(spun) >= 100*time.Millisecond {
-				spun = time.Now()
-				break
-			}
-			if done, ok := tryRecv(highlights.results); ok {
-				app.files[done.file].tokens[done.side] = done.tokens
-				break
-			}
-			if diffs, ok := tryRecv(settings.Reloads); ok {
-				reloadFiles(diffs)
-				break
-			}
-			if b, ok := tryRecv(app.blames); ok {
-				app.takeBlame(b.name, b.blame)
-				break
-			}
-			if line, ok := tryRecv(settings.Checks); ok {
-				app.checks = new(line)
-				break
-			}
-			if request, ok := tryRecv(settings.Commands); ok {
-				// The client gave up on it (the editor was open): doing it now would surprise.
-				if time.Now().After(request.Deadline) {
-					continue
-				}
-				var reply listen.Reply
-				switch {
-				case request.Command.Kind != listen.Reload:
-					reply = app.command(request.Command)
-				case settings.LoadAgain == nil:
-					reply = listen.Error("this diff came from a patch or from git's temporary files; it can't be read again")
-				default:
-					changed := reloadFiles(settings.LoadAgain())
-					app.loadNotes()
-					app.rebuild(app.stream.wrap)
-					reply = listen.Error("no changes now; the view keeps the old ones")
-					if changed {
-						reply = listen.Ok(struct {
-							Files int `json:"files"`
-						}{len(app.files)})
-					}
-				}
-				select {
-				case request.Reply <- reply:
-				default:
-				}
-				break
+			if resized {
+				v.lastImage = nil
 			}
 		}
-		page := max(bodyRows, 1)
-		for next != nil {
-			current := next
-			if _, ok := current.(uv.WindowSizeEvent); ok {
-				resized, err := term.Autoresize()
-				if err != nil {
-					return Quit, err
-				}
-				if resized {
-					lastImage = nil
-				}
-			}
-			if out := app.apply(current, page, maxPosition); out != nil {
-				return *out, nil
-			}
-			if pending := app.pendingEdit; pending != nil {
-				app.pendingEdit = nil
-				edited := edit(pending.path, pending.line, graphics)
-				term.Redraw()
-				lastImage = nil
-				if edited != nil {
-					app.say(fmt.Sprintf("cannot open the editor: %s", edited))
-				} else if settings.Reloads == nil && settings.LoadAgain != nil {
-					// With --watch, the watcher sees the change; otherwise read the files again.
-					reloadFiles(settings.LoadAgain())
-				}
-			}
-			maxPosition = app.stream.scroll.MaxPosition(bodyRows)
-			app.position = min(app.position, maxPosition)
-			next = nextEvent(t, 0)
+		if out := app.apply(next, page, maxPosition); out != nil {
+			return out, nil
 		}
+		if pending := app.pendingEdit; pending != nil {
+			app.pendingEdit = nil
+			v.openEditor(pending.path, pending.line)
+		}
+		maxPosition = app.stream.scroll.MaxPosition(app.bodyRows)
+		app.position = min(app.position, maxPosition)
+		next = nextEvent(v.t, 0)
+	}
+	return nil, nil
+}
+
+// openEditor is `e`: the editor at the line, then the files read again.
+func (v *viewer) openEditor(path string, line int) {
+	edited := edit(path, line, v.graphics)
+	v.term.Redraw()
+	v.lastImage = nil
+	switch {
+	case edited != nil:
+		v.app.say(fmt.Sprintf("cannot open the editor: %s", edited))
+	case v.settings.Reloads == nil && v.settings.LoadAgain != nil:
+		// With --watch, the watcher sees the change; otherwise read the files again.
+		v.reloadFiles(v.settings.LoadAgain())
 	}
 }
 
