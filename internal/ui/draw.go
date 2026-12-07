@@ -175,30 +175,12 @@ func drawLineRow(buf *Buffer, rowArea Rect, at int, r Row, app *App, paneOldSide
 		}
 		number = sign + padRight(strconv.Itoa(index+1), int(numberWidth)-1)
 	}
-	// Lines marked with `ribbon send highlight` show their numbers in reverse cyan.
-	marked := false
-	if mk := app.mark; mk != nil {
-		if mk.oldSide == oldSide {
-			marked = file.diff.name(oldSide) == mk.path && mk.rng[0] <= index+1 && index+1 <= mk.rng[1]
-		} else if app.unified && mk.oldSide && file.diff.OldName == mk.path {
-			// The unified column shows unchanged old lines as their new lines.
-			for old, n := mk.rng[0]-1, 0; old < mk.rng[1] && n < 2000; old, n = old+1, n+1 {
-				if nl, ok := m.NewLineOutsideChanges(old); ok && nl == index {
-					marked = true
-					break
-				}
-			}
-		}
-	}
 	// Changed lines no test ran: their numbers on orange.
 	uncovered := !oldSide && index < len(file.newUncovered) && file.newUncovered[index]
-	switch {
-	case marked:
-		numberStyle = numberStyle.WithBg(Cyan).WithFg(Black).Add(Bold)
-	case uncovered:
+	if uncovered {
 		numberStyle = numberStyle.WithBg(Indexed(214)).WithFg(Black)
 	}
-	if part == 0 || marked || uncovered {
+	if part == 0 || uncovered {
 		if part != 0 {
 			number = strings.Repeat(" ", int(numberWidth))
 		}
@@ -319,12 +301,14 @@ func drawNoteRow(buf *Buffer, area Rect, codeX uint16, app *App, index, part int
 		bar = "█ "
 	}
 	spans := []Span{Styled(bar, panel.WithFg(accent)), Styled(text, style)}
-	// An open question: say whether a Claude session is there to answer it.
-	if kind == notes.Title && note.IsAsk() && note.IsOpen() && index < app.labelStart {
-		if app.answered(note) {
+	// An open note Claude has (a question, an explain request, or a note sent with `S`) shows
+	// a spinner; an open question Claude doesn't have says so.
+	if kind == notes.Title && note.IsOpen() && index < app.labelStart {
+		switch {
+		case app.answered(note):
 			spans = append(spans, Styled(fmt.Sprintf(" · %c Claude is answering", spinner()), panel.WithFg(Green)))
-		} else {
-			spans = append(spans, Styled(" · no Claude session is listening (ribbon wait)", panel.WithFg(theme.muted())))
+		case note.IsAsk():
+			spans = append(spans, Styled(" · not sent to Claude: ask it to answer the open notes", panel.WithFg(theme.muted())))
 		}
 	}
 	setLine(buf, codeX, area.Y, spans, satSub16(area.Width, codeX-area.X))
@@ -688,8 +672,8 @@ func (a *App) statusPieces(file int, style Style) []piece {
 	default:
 		add(7, style, fmt.Sprintf("%d open %s", open, plural(open, "note")))
 	}
-	if a.claudeWaiting {
-		add(6, green, "● Claude listening")
+	if a.agentPane != nil {
+		add(6, green, "● Claude in Rex")
 	}
 	if a.newBuild {
 		add(8, orange, "new build: Ctrl-R restarts")

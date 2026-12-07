@@ -29,8 +29,6 @@ import (
 	"syscall"
 	"time"
 
-	"ribbon/internal/model"
-
 	"github.com/clipperhouse/displaywidth"
 )
 
@@ -102,8 +100,8 @@ func (n *Note) IsQuestion() bool { return n.Kind == "question" }
 // IsExplain is true for a request for pseudo code or a diagram (kind "explain").
 func (n *Note) IsExplain() bool { return n.Kind == "explain" }
 
-// IsAsk is true for a question or an explain request: `ribbon wait` hands both to the
-// session that wrote the code.
+// IsAsk is true for a question or an explain request: both go to the session that wrote the
+// code.
 func (n *Note) IsAsk() bool { return n.IsQuestion() || n.IsExplain() }
 
 // ExplainDir is where Claude writes the files for explain requests, under the top of the
@@ -119,7 +117,7 @@ func ExplainFile(id string, diagram bool) string {
 }
 
 // PseudoTemplate is the Typst template for pseudo code in the style of Cormen et al.,
-// Introduction to Algorithms. `ribbon wait` writes it into ExplainDir as TemplateName.
+// Introduction to Algorithms. Request writes it into ExplainDir as TemplateName.
 //
 //go:embed clrs.typ
 var PseudoTemplate []byte
@@ -161,82 +159,39 @@ func NotesFile(root string) string {
 	return filepath.Join(root, ".ribbon", "notes.json")
 }
 
-// WaitingFile is touched by `ribbon wait` while it waits, next to the notes file.
-func WaitingFile(notesFile string) string {
-	return filepath.Join(filepath.Dir(notesFile), "waiting")
+// TakenDir holds a file for each request handed to Claude and not answered yet: named by the
+// request's id, holding the id of the process that handed it. `ribbon explain` writes pseudo
+// code with a headless Claude; a viewer pastes a request into Claude's pane in Rex.
+func TakenDir(notesFile string) string {
+	return filepath.Join(filepath.Dir(notesFile), "taken")
 }
 
-// age is how long ago a file changed, or false when it is missing or changed in the future.
-func age(path string) (time.Duration, bool) {
-	info, err := os.Stat(path)
-	if err != nil {
-		return 0, false
-	}
-	elapsed := time.Since(info.ModTime())
-	if elapsed < 0 {
-		return 0, false
-	}
-	return elapsed, true
-}
-
-// ClaudeWaiting is true when a `ribbon wait` touched its file in the last few seconds.
-func ClaudeWaiting(notesFile string) bool {
-	a, ok := age(WaitingFile(notesFile))
-	return ok && a < 3*time.Second
-}
-
-// AnsweringFile is written by `ribbon wait` when it hands questions to Claude: their ids, one
-// per line. `ribbon wait` exits then, so the heartbeat stops while Claude writes the answers.
-func AnsweringFile(notesFile string) string {
-	return filepath.Join(filepath.Dir(notesFile), "answering")
-}
-
-// ExplainingDir holds a file for each explain request that `ribbon explain` writes with a
-// headless Claude: named by the request's id, holding the process id.
-func ExplainingDir(notesFile string) string {
-	return filepath.Join(filepath.Dir(notesFile), "explaining")
-}
-
-// MarkExplaining says that process pid writes the explain request id.
-func MarkExplaining(notesFile, id string, pid int) error {
-	dir := ExplainingDir(notesFile)
+// MarkTaken says that process pid handed the request id to Claude.
+func MarkTaken(notesFile, id string, pid int) error {
+	dir := TakenDir(notesFile)
 	if err := os.MkdirAll(dir, 0o777); err != nil {
 		return err
 	}
 	return os.WriteFile(filepath.Join(dir, id), []byte(strconv.Itoa(pid)), 0o666)
 }
 
-// Explaining is the ids of the explain requests that a running `ribbon explain` writes. A
-// file left by a process that is gone does not count.
-func Explaining(notesFile string) map[string]bool {
+// Untake removes the mark of MarkTaken: nothing handles the request.
+func Untake(notesFile, id string) {
+	_ = os.Remove(filepath.Join(TakenDir(notesFile), id))
+}
+
+// Taken is the ids of the requests that a running process handles. A file left by a process
+// that is gone does not count.
+func Taken(notesFile string) map[string]bool {
 	ids := map[string]bool{}
-	entries, _ := os.ReadDir(ExplainingDir(notesFile))
+	entries, _ := os.ReadDir(TakenDir(notesFile))
 	for _, entry := range entries {
-		data, err := os.ReadFile(filepath.Join(ExplainingDir(notesFile), entry.Name()))
+		data, err := os.ReadFile(filepath.Join(TakenDir(notesFile), entry.Name()))
 		if err != nil {
 			continue
 		}
 		if pid, err := strconv.Atoi(strings.TrimSpace(string(data))); err == nil && pid > 0 && syscall.Kill(pid, 0) == nil {
 			ids[entry.Name()] = true
-		}
-	}
-	return ids
-}
-
-// Answering is the ids of the questions a Claude session took in the last 10 minutes, and
-// has not necessarily answered yet, and of the explain requests a headless Claude writes.
-func Answering(notesFile string) map[string]bool {
-	path := AnsweringFile(notesFile)
-	ids := Explaining(notesFile)
-	if a, ok := age(path); !ok || a >= 600*time.Second {
-		return ids
-	}
-	data, _ := os.ReadFile(path)
-	text := string(data)
-	for _, line := range model.SplitLines(text) {
-		line = strings.TrimSpace(line)
-		if line != "" {
-			ids[line] = true
 		}
 	}
 	return ids

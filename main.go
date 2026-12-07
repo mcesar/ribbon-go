@@ -34,7 +34,6 @@ import (
 	"sync/atomic"
 	"syscall"
 	"time"
-	"unicode"
 
 	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/dsnet/try"
@@ -49,7 +48,6 @@ import (
 	"ribbon/internal/github"
 	"ribbon/internal/highlight"
 	"ribbon/internal/imports"
-	"ribbon/internal/listen"
 	"ribbon/internal/model"
 	"ribbon/internal/notes"
 	"ribbon/internal/patch"
@@ -81,10 +79,6 @@ const help = "ribbon - side-by-side diff with IntelliJ-style ribbons (Kitty grap
 	"                                          git config pager.diff ribbon\n" +
 	"    ribbon PATH OLD-FILE OLD-HEX OLD-MODE NEW-FILE NEW-HEX NEW-MODE [NEW-PATH INFO]\n" +
 	"                                          (as GIT_EXTERNAL_DIFF)\n" +
-	"    ribbon send COMMAND ...               control a ribbon started with --listen (below)\n" +
-	"    ribbon wait [--notes] [--timeout S]   wait for a question asked with ? or an explain\n" +
-	"                                          request made with E (for Claude, in the\n" +
-	"                                          background), print it, and exit\n" +
 	"    ribbon view FILE                      show the file of an explain request: a PNG as an\n" +
 	"                                          image, other files with colors in less\n" +
 	"\n" +
@@ -105,7 +99,6 @@ const help = "ribbon - side-by-side diff with IntelliJ-style ribbons (Kitty grap
 	"    --watch[=INTERVAL]          reload when the files change (git and two-path modes); checks\n" +
 	"                                every second, or every INTERVAL such as 500ms or 2s\n" +
 	"    --agent-context FILE        show notes from an agent beside the diff (Hunk's format)\n" +
-	"    --listen[=SOCKET]           take commands from `ribbon send` on a local socket\n" +
 	"                                (default: .ribbon/ribbon.sock at the top of the repository)\n" +
 	"    --layout auto|split|unified two sides, or one column with removed lines above added ones;\n" +
 	"                                auto (the default) is unified in terminals under 120 columns\n" +
@@ -167,20 +160,6 @@ const help = "ribbon - side-by-side diff with IntelliJ-style ribbons (Kitty grap
 	"    exclude = [\"*.test.ts\", \"*.spec.ts\"]. A [keys] table\n" +
 	"    makes one key act as another: \"ctrl-d\" = \"pagedown\". The command line wins over the file.\n" +
 	"\n" +
-	"SEND (to a ribbon started with --listen; lines are 1-based, --old means the old version):\n" +
-	"    ribbon send navigate PATH[:LINE]          scroll to a file or a line\n" +
-	"    ribbon send highlight PATH:FIRST[-LAST]   mark lines and scroll to them\n" +
-	"    ribbon send clear                         remove the mark\n" +
-	"    ribbon send reload                        read the files and notes again\n" +
-	"    ribbon send note PATH:FIRST[-LAST] TEXT [--rationale TEXT] [--author NAME]\n" +
-	"                                              add a note (author: claude)\n" +
-	"    ribbon send finding PATH:FIRST[-LAST] TEXT [--rationale TEXT]\n" +
-	"                                              add a code-review finding to fix or dismiss\n" +
-	"    ribbon send status                        where the view is, as JSON\n" +
-	"    ribbon send 'JSON'                        one request as JSON\n" +
-	"    Options: --old, --socket PATH. With no ribbon listening, note and finding write\n" +
-	"    .ribbon/notes.json directly.\n" +
-	"\n" +
 	"NOTES:\n" +
 	"    Notes are kept in .ribbon/notes.json at the top of the repository, and show again when\n" +
 	"    the file changes. `ribbon skill` prints instructions that teach Claude to act on them.\n"
@@ -229,9 +208,7 @@ type settings struct {
 	MoreExclude []string `toml:"-" long:"exclude"`
 	NoExclude   bool     `toml:"-" long:"no-exclude"`
 	// Watch reloads on changes, at an interval.
-	Watch onOrValue `toml:"watch" long:"watch" optional:"yes" optional-value:"1s"`
-	// Listen is the socket to take commands on; an empty path means the default one.
-	Listen       onOrValue `toml:"listen" long:"listen" optional:"yes" optional-value:""`
+	Watch        onOrValue `toml:"watch" long:"watch" optional:"yes" optional-value:"1s"`
 	Keys         keyTable  `toml:"keys"`
 	Name         *string   `toml:"-" long:"name"`
 	AgentContext *string   `toml:"-" long:"agent-context"`
@@ -940,10 +917,27 @@ func signature(options *Options) string {
 	return signature.String()
 }
 
+// queue moves items from in to out in order, holding as many as out doesn't take yet.
+func queue[T any](in <-chan T, out chan<- T) {
+	var pending []T
+	for {
+		if len(pending) == 0 {
+			pending = append(pending, <-in)
+			continue
+		}
+		select {
+		case r := <-in:
+			pending = append(pending, r)
+		case out <- pending[0]:
+			pending = pending[1:]
+		}
+	}
+}
+
 // unbounded returns a channel whose sends never block: a goroutine queues the items.
 func unbounded[T any]() (chan<- T, <-chan T) {
 	in, out := make(chan T), make(chan T)
-	go listen.Queue(in, out)
+	go queue(in, out)
 	return in, out
 }
 
@@ -1169,42 +1163,6 @@ func topOrDot() string {
 	return top
 }
 
-// explainFormat says what to write into an explain request's file.
-func explainFormat(top, artifact string) string {
-	if strings.HasSuffix(artifact, "-diagram.png") {
-		return "a diagram of the lines (for example Graphviz: dot -Tpng)"
-	}
-	template := filepath.Join(top, notes.ExplainDir, notes.TemplateName)
-	return fmt.Sprintf("high-level pseudo code of the lines in the style of Cormen's Introduction to Algorithms: the idea in 5 to 15 lines, not a translation of the code; "+
-		"say what a step is for in a // comment where it helps; write English phrases in double quotes. Typeset it with Typst: "+
-		"write a .typ file next to the PNG that imports %s (its first lines show the syntax), then run typst compile --ppi 200 FILE.typ on it to this PNG", template)
-}
-
-// writeTemplate writes the pseudo code template into the explain folder, for an explain
-// request that asks for pseudo code.
-func writeTemplate(top, artifact string) {
-	if !strings.HasSuffix(artifact, "-pseudo.png") {
-		return
-	}
-	template := filepath.Join(top, notes.ExplainDir, notes.TemplateName)
-	if os.MkdirAll(filepath.Dir(template), 0o777) == nil {
-		_ = os.WriteFile(template, notes.PseudoTemplate, 0o666)
-	}
-}
-
-// noteLines is a note's lines as "12" or "12-14", with " (old side)" for the old version.
-func noteLines(note *notes.Note) string {
-	first, last := note.Range[0], note.Range[1]
-	lines := fmt.Sprintf("%d-%d", first, last)
-	if first == last {
-		lines = strconv.Itoa(first)
-	}
-	if note.OldSide {
-		lines += " (old side)"
-	}
-	return lines
-}
-
 // explainModel is the model and effort of the headless Claude that writes pseudo code, from
 // RIBBON_EXPLAIN_MODEL and RIBBON_EXPLAIN_EFFORT. In a comparison of five requests, Sonnet at
 // low effort took about 11 seconds and was as correct as the Claude session that wrote the
@@ -1216,7 +1174,7 @@ func explainModel() (string, string) {
 // explainCommand is `ribbon explain ID`: a headless Claude (`claude -p`) writes the file of
 // an explain request, and its one-sentence reply goes into the note. ribbon starts it on `E`
 // for pseudo code, so the answer needs no Claude session. If it fails, the request stays
-// open for a session that runs `ribbon wait`, and the error is in .ribbon/explaining/ID.log.
+// open: the viewer sends it to Claude's pane in Rex. The error is in .ribbon/taken/ID.log.
 func explainCommand(arguments []string) (_ int, err error) {
 	defer try.Handle(&err)
 	if len(arguments) != 1 {
@@ -1234,14 +1192,14 @@ func explainCommand(arguments []string) (_ int, err error) {
 	if !note.IsOpen() {
 		return 0, nil
 	}
-	try.E(notes.MarkExplaining(file, id, os.Getpid()))
-	marker := filepath.Join(notes.ExplainingDir(file), id)
-	defer os.Remove(marker)
-	writeTemplate(top, note.Artifact)
+	try.E(notes.MarkTaken(file, id, os.Getpid()))
+	defer notes.Untake(file, id)
+	logFile := filepath.Join(notes.TakenDir(file), id+".log")
+	notes.WriteTemplate(top, note.Artifact)
 	artifact := filepath.Join(top, note.Artifact)
 	prompt := fmt.Sprintf("Explain request on %s:%s: %s\nWrite %s: %s.\n"+
 		"Read only the code you need. When the PNG is written, answer with one sentence that says what the lines do, and nothing else.",
-		note.Path, noteLines(note), note.Summary, artifact, explainFormat(top, note.Artifact))
+		note.Path, notes.Lines(note), note.Summary, artifact, notes.ExplainFormat(top, note.Artifact))
 	model, effort := explainModel()
 	started := time.Now()
 	command := exec.Command("claude", "-p", prompt, "--model", model, "--effort", effort,
@@ -1264,207 +1222,12 @@ func explainCommand(arguments []string) (_ int, err error) {
 		failure = "claude -p did not write " + artifact + ":\n" + result.Result
 	}
 	if failure != "" {
-		_ = os.WriteFile(marker+".log", []byte(failure), 0o666)
+		_ = os.WriteFile(logFile, []byte(failure), 0o666)
 		return 1, errors.New(failure)
 	}
-	_ = os.Remove(marker + ".log")
+	_ = os.Remove(logFile)
 	try.E(notes.Answer(file, id, strings.TrimSpace(result.Result)))
 	return 0, nil
-}
-
-// wait is `ribbon wait [--notes] [--timeout SECONDS]`: block until the person asks a question
-// in ribbon (`?`), then print the open questions and exit. A Claude session runs it in the
-// background, so a question wakes it with the context of the code it wrote. `--notes` also
-// wakes on any open note from the person. Exits with 3 at the timeout.
-func wait(arguments []string) (_ int, err error) {
-	defer try.Handle(&err)
-	var f struct {
-		Notes     bool  `long:"notes"`
-		Questions bool  `long:"questions"`
-		Timeout   *uint `long:"timeout"`
-	}
-	rest, err := flags.NewParser(&f, flags.IgnoreUnknown).ParseArgs(arguments)
-	if err != nil {
-		return 0, err
-	}
-	if len(rest) > 0 {
-		return 0, fmt.Errorf("ribbon wait takes --notes and --timeout SECONDS, not %s", strconv.Quote(rest[0]))
-	}
-	anyNote := f.Notes
-	var timeout *time.Duration
-	if f.Timeout != nil {
-		timeout = new(time.Duration(min(*f.Timeout, math.MaxInt64/uint(time.Second))) * time.Second)
-	}
-	file := notes.NotesFile(topOrDot())
-	started := time.Now()
-	// A viewer shows "Claude listening" while this file was touched in the last seconds.
-	heartbeat := notes.WaitingFile(file)
-	defer os.Remove(heartbeat)
-	for {
-		if os.MkdirAll(filepath.Dir(heartbeat), 0o777) == nil {
-			_ = os.WriteFile(heartbeat, []byte(strconv.Itoa(os.Getpid())), 0o666)
-		}
-		all, _ := notes.Load(file, true)
-		// A headless Claude writes these (`ribbon explain`); if it fails, they come back.
-		explaining := notes.Explaining(file)
-		open := slices.Collect(it.Filter(slices.Values(all), func(n notes.Note) bool {
-			return n.IsOpen() && (anyNote || n.IsAsk()) && !explaining[n.ID]
-		}))
-		if len(open) > 0 {
-			for i := range open {
-				note := &open[i]
-				what := "note"
-				if note.IsAsk() {
-					what = note.Kind
-				}
-				id := cmp.Or(note.ID, "?")
-				fmt.Printf("%s %s on %s:%s: %s\n", what, id, note.Path, noteLines(note), note.Summary)
-				if followUp := note.Waiting(); followUp != "" {
-					// A conversation: what was said, then the follow-up to answer.
-					fmt.Printf("  you answered: %s\n", note.Reply)
-					for _, m := range note.Thread[:len(note.Thread)-1] {
-						said := "they asked"
-						if m.FromClaude() {
-							said = "you answered"
-						}
-						fmt.Printf("  %s: %s\n", said, m.Text)
-					}
-					fmt.Printf("  Follow-up: %s\n", followUp)
-					fmt.Printf("  Answer it: add {\"author\": \"claude\", \"text\": \"...\"} to the note's \"thread\" and set \"status\": \"done\"; keep \"reply\" as it is.\n")
-				}
-				if note.IsExplain() && note.Artifact != "" {
-					top := topOrDot()
-					writeTemplate(top, note.Artifact)
-					fmt.Printf("  First write %s: %s. Then set a one-sentence reply and \"status\": \"done\". ribbon opens it in a Rex popup.\n",
-						filepath.Join(top, note.Artifact), explainFormat(top, note.Artifact))
-				}
-			}
-			// A viewer shows these as being answered after this process (and its heartbeat) ends.
-			ids := slices.Collect(it.FilterMap(slices.Values(open), func(n notes.Note) (string, bool) { return n.ID, n.IsAsk() && n.ID != "" }))
-			_ = os.WriteFile(notes.AnsweringFile(file), []byte(strings.Join(ids, "\n")), 0o666)
-			fmt.Printf("Answer in %s: set the reply and \"status\": \"done\", then run ribbon wait again.\n", file)
-			return 0, nil
-		}
-		if timeout != nil && time.Since(started) >= *timeout {
-			fmt.Println("no questions yet; run ribbon wait again to keep waiting")
-			return 3, nil
-		}
-		time.Sleep(500 * time.Millisecond)
-	}
-}
-
-var errSendUsage = errors.New("usage: ribbon send navigate|highlight|clear|reload|note|finding|status ... (see ribbon --help)")
-
-// send is `ribbon send ...`: one request to a listening ribbon. Prints the reply as JSON.
-func send(arguments []string) (_ int, err error) {
-	defer try.Handle(&err)
-	top := topOrDot()
-	var f struct {
-		Socket    *string `long:"socket"`
-		Old       bool    `long:"old"`
-		Rationale string  `long:"rationale"`
-		Author    string  `long:"author"`
-	}
-	words := try.E1(flags.NewParser(&f, flags.IgnoreUnknown).ParseArgs(arguments))
-	socket, old := f.Socket, f.Old
-	var socketPath string
-	if socket != nil {
-		socketPath = *socket
-	} else if env, ok := os.LookupEnv("RIBBON_SOCKET"); ok {
-		socketPath = env
-	} else {
-		socketPath = listen.SocketFile(top)
-	}
-	side := "new"
-	if old {
-		side = "old"
-	}
-	lines := func(arg string, needed bool) (string, *lineRange, error) {
-		path, lines := try.E2(pathAndLines(arg))
-		if needed && lines == nil {
-			return "", nil, fmt.Errorf("%s needs lines, like %s:12 or %s:12-20", strconv.Quote(arg), arg, arg)
-		}
-		return repoPath(path, top), lines, nil
-	}
-	if len(words) == 0 {
-		return 0, errSendUsage
-	}
-	request := listen.Message{Command: words[0], Side: side}
-	switch {
-	case len(words) == 1 && strings.HasPrefix(strings.TrimLeftFunc(words[0], unicode.IsSpace), "{"):
-		request = listen.Message{}
-		if err := json.Unmarshal([]byte(words[0]), &request); err != nil {
-			return 0, fmt.Errorf("not valid JSON: %w", err)
-		}
-	case len(words) == 2 && words[0] == "navigate":
-		path, lr := try.E2(lines(words[1], false))
-		request.Path = path
-		if lr != nil {
-			request.Line = &lr.first
-		}
-	case len(words) == 2 && words[0] == "highlight":
-		path, lr := try.E2(lines(words[1], true))
-		request.Path, request.Range = path, &[2]int{lr.first, lr.last}
-	case len(words) == 1 && (words[0] == "clear" || words[0] == "reload" || words[0] == "status"):
-		request.Side = ""
-	case len(words) >= 3 && (words[0] == "note" || words[0] == "finding"):
-		path, lr := try.E2(lines(words[1], true))
-		request.Path, request.Range = path, &[2]int{lr.first, lr.last}
-		request.Summary = strings.Join(words[2:], " ")
-		request.Rationale, request.Author = f.Rationale, f.Author
-	default:
-		return 0, errSendUsage
-	}
-	reply, err := listen.Send(socketPath, request)
-	if err != nil {
-		// Without a viewer, a note still goes into the notes file; ribbon shows it when it opens.
-		if request.Command != "note" && request.Command != "finding" {
-			return 0, err
-		}
-		reply = try.E1(writeNote(top, request))
-	}
-	fmt.Println(string(try.E1(json.Marshal(reply))))
-	if reply.OK {
-		return 0, nil
-	}
-	return 1, nil
-}
-
-// writeNote adds a note to `.ribbon/notes.json` when no ribbon listens. The anchor comes from
-// the file on disk, so it is only set for the new side.
-func writeNote(top string, request listen.Message) (_ listen.Reply, err error) {
-	defer try.Handle(&err)
-	command := try.E1(listen.Check(request))
-	if command.Kind != listen.Note {
-		return listen.Reply{}, errors.New("not a note")
-	}
-	var anchor *string
-	if !command.OldSide {
-		if data, err := os.ReadFile(filepath.Join(top, command.Path)); err == nil {
-			lines := model.SplitLines(string(data))
-			if i := command.Range[1] - 1; i >= 0 && i < len(lines) {
-				anchor = &lines[i]
-			}
-		}
-	}
-	id := notes.NewID()
-	note := notes.Note{
-		ID:        id,
-		Path:      command.Path,
-		OldSide:   command.OldSide,
-		Range:     command.Range,
-		Anchor:    anchor,
-		Summary:   command.Summary,
-		Rationale: command.Rationale,
-		Author:    command.Author,
-		Status:    command.Status,
-		Editable:  true,
-	}
-	try.E(notes.Add(notes.NotesFile(top), &note))
-	return listen.Ok(struct {
-		ID      string `json:"id"`
-		Written string `json:"written"`
-	}{id, "notes file (no ribbon listening)"}), nil
 }
 
 func isTerminal(f *os.File) bool {
@@ -1473,14 +1236,8 @@ func isTerminal(f *os.File) bool {
 
 func run() (_ int, err error) {
 	defer try.Handle(&err)
-	// Before the options: `ribbon send` has its own, and its stdin is not a patch.
+	// Before the options: the subcommands have their own, and their stdin is not a patch.
 	arguments := os.Args[1:]
-	if len(arguments) > 0 && arguments[0] == "send" {
-		return send(arguments[1:])
-	}
-	if len(arguments) > 0 && arguments[0] == "wait" {
-		return wait(arguments[1:])
-	}
 	if len(arguments) > 0 && arguments[0] == "explain" {
 		return explainCommand(arguments[1:])
 	}
@@ -1622,19 +1379,7 @@ func run() (_ int, err error) {
 		return 0, nil
 	}
 
-	// A ribbon that can't listen (another one does already) still shows the diff, and says so.
 	top := topOrDot()
-	var commands <-chan listen.Request
-	if len(options.Listen) > 0 {
-		path := cmp.Or(options.Listen[0], listen.SocketFile(top))
-		requests, listening, err := listen.Listen(path)
-		if err != nil {
-			notice = new(fmt.Sprintf("not listening: %s", err))
-		} else {
-			commands = requests
-			defer listening.Close()
-		}
-	}
 	var reloads <-chan []ui.FileDiff
 	if watch != nil {
 		reloads = spawnWatcher(options.clone(), highlighter, *watch, last)
@@ -1696,7 +1441,6 @@ func run() (_ int, err error) {
 		Layout:       options.layout,
 		Keys:         append([][2]uv.Key(nil), options.keys...),
 		NotesFile:    notes.NotesFile(top),
-		Commands:     commands,
 		Checks:       checks,
 		PullRequest:  pullRequest,
 		Moved:        options.Moved,
@@ -1734,7 +1478,7 @@ func run() (_ int, err error) {
 }
 
 // restart is set by `Ctrl-R`: the file with the state to restore. main runs ribbon again
-// once run has cleaned up (the --listen socket is closed).
+// once run has cleaned up.
 var restart *string
 
 // runAgain replaces this process with the binary on disk, with the same arguments, to

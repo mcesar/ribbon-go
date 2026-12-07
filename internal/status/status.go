@@ -199,6 +199,7 @@ var Keys = []KeyGroup{
 		{"} / {", "next / previous note"},
 		{"A", "list of all notes"},
 		{"x", "delete the note picked with } / {"},
+		{"S", "send the open notes to Claude's pane in Rex (the same Rex session); questions and E requests go on their own"},
 		{"F / D", "on a finding: fix it (Claude does) / dismiss it"},
 	}},
 	{"Review", []KeyHelp{

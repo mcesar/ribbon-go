@@ -4,17 +4,15 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"time"
 
 	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/samber/lo/it"
 
 	"ribbon/internal/github"
-	"ribbon/internal/listen"
 	"ribbon/internal/notes"
 )
 
-// Section "review": pull request reviews and posting, and commands from `ribbon send`.
+// Section "review": pull request reviews and posting.
 
 // askToPost is `P`: start a review of the pull request, with the open notes as its comments.
 func (a *App) askToPost() {
@@ -169,121 +167,4 @@ func (a *App) markPosted(ids []string) error {
 	a.loadNotes()
 	a.rebuild(a.stream.wrap)
 	return marked
-}
-
-// command runs a command from `ribbon send`. Reloading is left to the event loop.
-func (a *App) command(c listen.Command) listen.Reply {
-	switch c.Kind {
-	case listen.Navigate:
-		file, err := a.fileNamed(c.Path, c.OldSide)
-		if err == nil {
-			line := -1
-			if c.Line != nil {
-				line = *c.Line - 1
-			}
-			err = a.navigate(file, c.OldSide, line)
-		}
-		if err != nil {
-			return listen.Error(err.Error())
-		}
-		return listen.Done
-	case listen.Highlight:
-		file, err := a.fileNamed(c.Path, c.OldSide)
-		if err != nil {
-			return listen.Error(err.Error())
-		}
-		// Open every fold the range crosses, up to a sane size.
-		for line, n := c.Range[0]-1, 0; line < c.Range[1] && n < 2000; line, n = line+1, n+1 {
-			a.reveal(file, c.OldSide, line)
-		}
-		if err := a.navigate(file, c.OldSide, c.Range[0]-1); err != nil {
-			return listen.Error(err.Error())
-		}
-		a.mark = &Mark{path: a.files[file].diff.name(c.OldSide), oldSide: c.OldSide, rng: c.Range}
-		return listen.Done
-	case listen.Clear:
-		a.mark = nil
-		return listen.Done
-	case listen.Note:
-		// A note on a file that is not in the diff is kept, and shows when the file does.
-		path := c.Path
-		var anchor *string
-		shown := false
-		if file, err := a.fileNamed(c.Path, c.OldSide); err == nil {
-			diff := &a.files[file].diff
-			lines := diff.lines(c.OldSide)
-			path = diff.name(c.OldSide)
-			if i := c.Range[1] - 1; i >= 0 && i < len(lines) {
-				anchor = new(lines[i])
-			}
-			shown = true
-		}
-		id := notes.NewID()
-		note := notes.Note{
-			ID:        id,
-			Path:      path,
-			OldSide:   c.OldSide,
-			Range:     c.Range,
-			Anchor:    anchor,
-			Summary:   c.Summary,
-			Rationale: c.Rationale,
-			Author:    c.Author,
-			Status:    c.Status,
-			Editable:  true,
-		}
-		if err := notes.Add(a.notesFile, &note); err != nil {
-			return listen.Error(err.Error())
-		}
-		a.loadNotes()
-		a.rebuild(a.stream.wrap)
-		// Ids are milliseconds: two notes in the same one would share an id.
-		time.Sleep(2 * time.Millisecond)
-		return listen.Ok(struct {
-			ID     string `json:"id"`
-			InDiff bool   `json:"in_diff"`
-		}{id, shown})
-	case listen.Status:
-		type place struct {
-			Path string `json:"path"`
-			Line int    `json:"line"`
-		}
-		type mark struct {
-			Path  string `json:"path"`
-			Side  string `json:"side"`
-			Range [2]int `json:"range"`
-		}
-		var status struct {
-			File             *string `json:"file"`
-			Focus            *place  `json:"focus"`
-			Files            int     `json:"files"`
-			Changes          int     `json:"changes"`
-			OpenNotes        int     `json:"open_notes"`
-			FindingsToDecide int     `json:"findings_to_decide"`
-			Highlight        *mark   `json:"highlight"`
-		}
-		if file, line, ok := a.focus(); ok {
-			status.Focus = &place{a.files[file].diff.NewName, line + 1}
-		}
-		if file := a.currentFile(); file >= 0 && file < len(a.files) {
-			status.File = &a.files[file].diff.NewName
-		}
-		status.Files, status.Changes = len(a.files), len(a.stream.blocks)
-		for i := range a.notes {
-			if a.notes[i].IsOpen() {
-				status.OpenNotes++
-			}
-			if a.notes[i].IsUndecided() {
-				status.FindingsToDecide++
-			}
-		}
-		if m := a.mark; m != nil {
-			side := "new"
-			if m.oldSide {
-				side = "old"
-			}
-			status.Highlight = &mark{m.path, side, m.rng}
-		}
-		return listen.Ok(status)
-	}
-	return listen.Error("reload is handled by the event loop")
 }

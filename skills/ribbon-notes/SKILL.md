@@ -1,6 +1,6 @@
 ---
 name: ribbon-notes
-description: Act on the notes a person left on a diff in ribbon (the side-by-side terminal diff viewer), explain your own code changes with notes they see beside the code, show code-review findings in ribbon, and move the person's ribbon view with `ribbon send`. Use when the user says they left notes, comments, or review remarks in ribbon, mentions .ribbon/notes.json, asks you to explain your changes in ribbon, asks you to show something in ribbon, runs a code review in a repository that has a .ribbon folder, or when you change code in such a repository.
+description: Act on the notes a person left on a diff in ribbon (the side-by-side terminal diff viewer), explain your own code changes with notes they see beside the code, show code-review findings in ribbon, and move the person's ribbon view with `rex send`. Use when the user says they left notes, comments, or review remarks in ribbon, mentions .ribbon/notes.json, asks you to explain your changes in ribbon, asks you to show something in ribbon, runs a code review in a repository that has a .ribbon folder, or when you change code in such a repository.
 ---
 
 # Notes in ribbon
@@ -101,17 +101,24 @@ that fold.
 
 In a repository with a `.ribbon` folder, after a code review (`/code-review`, `/review`, or a
 review the person asks for), also put each finding in ribbon, so the person can go through them
-beside the code. Add one per finding, after you report them:
+beside the code. Add one note per finding to `.ribbon/notes.json`, after you report them:
 
-```sh
-ribbon send finding src/search.ts:40-52 "Sorts after the slice, so page 2 repeats items." \
-  --rationale "With 30 results and a page size of 20, page 2 shows items 1-10 again."
+```json
+{
+  "id": "f1",
+  "newRange": [40, 52],
+  "anchor": "  return results.slice(start, end);",
+  "summary": "Sorts after the slice, so page 2 repeats items.",
+  "rationale": "With 30 results and a page size of 20, page 2 shows items 1-10 again.",
+  "author": "review",
+  "status": "new"
+}
 ```
 
-- The range is the lines the finding is about, in the new version (`--old` for removed lines).
-- The text is one sentence about the problem; `--rationale` holds the failure scenario.
-- It is a note with `"author": "review"` and `"status": "new"`. Without a listening ribbon,
-  `ribbon send finding` writes it to the notes file itself, so it works either way.
+- The range is the lines the finding is about, in the new version (`oldRange` for removed
+  lines), and `anchor` is the text of its last line, as for any note.
+- `summary` is one sentence about the problem; `rationale` holds the failure scenario.
+- Use `"author": "review"` and `"status": "new"`, and a unique `id`.
 
 In ribbon, the person presses `F` on each finding to have you fix it (status `"open"`) or `D`
 to dismiss it (status `"dismissed"`). When they ask you to handle the notes, fix the `"open"`
@@ -120,38 +127,57 @@ is still `"new"` or `"dismissed"`.
 
 ## Control the view
 
-When the person runs `ribbon --listen`, you can move their view. Lines are 1-based; paths can
-be relative to the current folder or to the top of the repository; `--old` means the old
-version. Each command prints a JSON reply; `"ok": false` has an `"error"`.
+When the person runs ribbon in Rex, you can move their view by typing keys into ribbon's pane
+with `rex send`. Find the pane: it is the one in your Rex session whose foreground program is
+ribbon.
 
 ```sh
-ribbon send navigate src/search.ts:40        # scroll to a line (or just a file)
-ribbon send highlight src/search.ts:40-52    # mark lines and scroll to them
-ribbon send clear                            # remove the mark
-ribbon send reload                           # read the files and notes again
-ribbon send note src/search.ts:40-52 "Retries three times." --rationale "Why."
-ribbon send status                           # the file and line on screen, open notes, findings
+for b in $(rex api call -s "$REX_BLOCK" session.view | jq -r '.windows[].layers[].blocks[].block_id'); do
+  rex api call -s "$REX_BLOCK" com.superlogical.terminal.process "{\"block_id\":\"$b\",\"args\":{}}" |
+    jq -r --arg b "$b" 'select((.foreground.argv0 // "") | test("ribbon")) | $b'
+done
 ```
 
-Use `navigate` or `highlight` when you explain code to the person ("this is the line that
-fails"), and `reload` after you change files when ribbon does not run with `--watch`. `note`
-adds a note with `"author": "claude"`, like the notes in "Explain your own changes". When
-nothing listens, `navigate`, `highlight`, `clear`, `reload`, and `status` fail with "no ribbon
-listens": do not start ribbon yourself; it needs the person's terminal.
+Then, with `PANE` that block:
+
+```sh
+rex send -b PANE ':search.ts:40-52' && rex send-key -b PANE enter   # select lines and scroll to them
+rex send -b PANE ':search.ts:40' && rex send-key -b PANE enter      # one line; o40 for the old side
+rex send-key -b PANE escape                                         # clear the selection
+rex send-key -b PANE ctrl+r                                         # read the files again
+rex capture -b PANE                                                 # what is on the screen
+```
+
+- `:` takes `40`, `40-52`, or `o40` (old side) in the current file, or `PATH:40` for another
+  file, where PATH is any part of the file's path.
+- Press `escape` only while lines are selected: with nothing to clear, Esc quits ribbon.
+- `ctrl+r` restarts ribbon where it is, so it reads the files again. You don't need it with
+  `--watch`, and ribbon reads the notes file every second anyway.
+- Use the selection when you explain code to the person ("this is the line that fails"). To
+  add a note, write it to `.ribbon/notes.json` as in "Explain your own changes".
+- If no pane runs ribbon, do not start ribbon yourself; it needs the person's terminal.
 
 ## Answer questions about your code
 
 The person can select lines in ribbon, press `?`, and ask a question. It is saved as a note
 with `"kind": "question"`. You wrote the code, so you are the one to answer it.
 
-When you hand the person code to review in a repository with a `.ribbon` folder, start
-`ribbon wait` with `run_in_background`. It blocks until there is an open question, prints it,
-and exits; that wakes you. Then:
+When ribbon runs in Rex, it pastes each question into the prompt of the Claude pane in the
+same Rex session, as a message that starts with the question and ends with "ribbon sent this
+from its pane in Rex". With more than one Claude pane, it asks the person which one. Outside
+Rex, or with no Claude pane, the question stays open in the notes file until the person asks
+you to answer it. Either way:
 
 1. Answer each question in its note: set `"reply"` to the answer and `"status"` to `"done"`, as
    in "Act on the open notes". Answer from what you know about why you wrote the code. Do not
    change code for a question unless it asks for a change.
-2. Start `ribbon wait` again, so the next question wakes you too.
+2. ribbon reads the file every second, so the answer shows under the lines at once.
+
+The person can also press `S` to send every open note the same way: their notes, the
+findings they chose to fix, and questions not sent yet. Handle those as in "Act on the open
+notes".
+
+`RIBBON_AGENT_PANE=off` stops ribbon from pasting into Claude's pane.
 
 ### Follow-ups
 
@@ -165,13 +191,10 @@ adds the message to the note's `"thread"` and sets `"status"` back to `"open"`:
 ]
 ```
 
-`ribbon wait` prints the conversation and the follow-up. Answer it: add
+The message shows the conversation and the follow-up. Answer it: add
 `{ "author": "claude", "text": "..." }` to the end of `"thread"` and set `"status"` to `"done"`.
 Keep `"reply"` and the earlier messages as they are. A follow-up on an explain request (below)
 can ask for a change to its file: write the file again, then answer in the thread.
-
-`ribbon wait` exits with 3 when its `--timeout` passes with no question; start it again if the
-person is still reviewing. `ribbon wait --notes` also wakes on any open note from the person.
 
 ## Pseudo code and diagrams
 
@@ -182,8 +205,7 @@ chose: `.ribbon/explain/<id>-pseudo.png` or `.ribbon/explain/<id>-diagram.png`.
 When the `claude` command is installed, ribbon has a headless Claude write pseudo code
 requests (`ribbon explain <id>`, Sonnet at low effort; set `RIBBON_EXPLAIN_MODEL` and
 `RIBBON_EXPLAIN_EFFORT` to change them, or `RIBBON_EXPLAIN_MODEL=off` to send them to you).
-`ribbon wait` skips a request while that runs, and shows it to you only if it failed. So
-`ribbon wait` wakes you for diagrams, and for pseudo code only as a fallback. It also writes
+If that fails, ribbon sends the request to you like a diagram request. ribbon also writes
 the pseudo code template `.ribbon/explain/clrs.typ`. For each request it shows you:
 
 1. Write the artifact file first.

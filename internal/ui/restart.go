@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"ribbon/internal/notes"
+	"ribbon/internal/rexpane"
 	"ribbon/internal/search"
 )
 
@@ -45,6 +46,8 @@ type savedState struct {
 	Search     string      `json:"search,omitzero"`
 	// Asked is the explain requests whose files have not opened yet.
 	Asked []string `json:"asked,omitzero"`
+	// AgentPane is Claude's pane in Rex that requests go to.
+	AgentPane *rexpane.Pane `json:"agentPane,omitzero"`
 }
 
 type savedFold struct {
@@ -78,6 +81,7 @@ func (a *App) saveState() savedState {
 		WholeFile:  a.wholeFile,
 		Context:    a.context,
 		TourStop:   a.tourStop,
+		AgentPane:  a.agentPane,
 	}
 	// The first line at the top of the screen, on the side that shows.
 	pane := a.panes == OldPane
@@ -133,6 +137,7 @@ func (a *App) restoreState(path string) {
 	for _, id := range state.Asked {
 		a.asked[id] = true
 	}
+	a.agentPane = state.AgentPane
 	if a.tour != nil && state.TourStop != nil && *state.TourStop < len(a.tour.Stops) {
 		a.tourStop = new(*state.TourStop)
 		a.addLabels()

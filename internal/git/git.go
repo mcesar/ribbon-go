@@ -324,7 +324,7 @@ func untrackedNames(args []string) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	// Ribbon's own folder (notes, and the file `ribbon wait` touches) is never a change to read.
+	// Ribbon's own folder (notes, explain files, markers) is never a change to read.
 	names := slices.DeleteFunc(strings.Split(strings.ToValidUTF8(string(listed), "\uFFFD"), "\x00"), func(name string) bool {
 		return name == "" || strings.HasPrefix(name, ".ribbon/")
 	})

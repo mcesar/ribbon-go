@@ -13,12 +13,12 @@ import (
 	"ribbon/internal/github"
 	"ribbon/internal/highlight"
 	"ribbon/internal/history"
-	"ribbon/internal/listen"
 	"ribbon/internal/model"
 	"ribbon/internal/moves"
 	"ribbon/internal/notes"
 	"ribbon/internal/repeats"
 	"ribbon/internal/reviewed"
+	"ribbon/internal/rexpane"
 	"ribbon/internal/ribbons"
 	"ribbon/internal/search"
 	selection "ribbon/internal/select"
@@ -200,8 +200,6 @@ type Settings struct {
 	Coverage *string
 	// Top is the top of the repository, which file names are relative to.
 	Top string
-	// Commands, with `--listen`: commands from `ribbon send`.
-	Commands <-chan listen.Request
 	// PullRequest, for `ribbon pr`: the pull request, and Checks its checks in one line
 	// whenever they are read.
 	PullRequest *github.PullRequest
@@ -1196,9 +1194,7 @@ type App struct {
 	historyList *historyList
 	findMoves   bool
 	// noteList is the list of notes, with its selected row.
-	noteList *int
-	// mark is the lines marked by a `highlight` command.
-	mark        *Mark
+	noteList    *int
 	pullRequest *github.PullRequest
 	// checks is the pull request's checks, such as "CI ✓ 9 passed".
 	checks *string
@@ -1208,11 +1204,19 @@ type App struct {
 	// watching, with --watch, and updated: when the changes were last read.
 	watching bool
 	updated  time.Time
-	// claudeWaiting: a `ribbon wait` is running: Claude answers questions as they come.
-	claudeWaiting bool
-	// answering is the ids of the questions a Claude session took (`ribbon wait` handed them
-	// over).
+	// agentPane is Claude's pane in Rex that requests are pasted into; nil until one is found.
+	agentPane *rexpane.Pane
+	// paneChoices is Claude's panes when the Rex session has more than one, until one is picked.
+	paneChoices []rexpane.Pane
+	// paneChoice is the open list of paneChoices.
+	paneChoice *paneChoice
+	// toSend is the ids of the requests waiting to be pasted: for a pick, or for Claude's
+	// dialog to close.
+	toSend []string
+	// answering is the ids of the requests handed to Claude and not answered yet.
 	answering map[string]bool
+	// explainFailed gets the id of a pseudo code request the headless Claude failed to write.
+	explainFailed chan string
 	// help is the key list (`K`, `F1`): its first row on screen; helpFilter what was typed to
 	// filter it.
 	help       *int
@@ -1258,15 +1262,6 @@ type ReviewDraft struct {
 	// verdict is nil until one is picked.
 	verdict *github.Verdict
 	summary string
-}
-
-// Mark is lines marked from outside (`ribbon send highlight`). Kept by name and line, so
-// the mark stays when the rows are built again.
-type Mark struct {
-	path    string
-	oldSide bool
-	// rng is 1-based, inclusive.
-	rng [2]int
 }
 
 // Draft is a note being typed: where it goes, and its text so far.

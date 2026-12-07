@@ -68,6 +68,10 @@ func (a *App) apply(event uv.Event, page, maxPosition int) *Outcome {
 		a.applyHistoryList(key)
 		return nil
 	}
+	if a.paneChoice != nil && isKey {
+		a.applyPaneChoice(key)
+		return nil
+	}
 	if a.repeatList != nil && isKey {
 		a.applyRepeatList(key)
 		return nil
@@ -148,6 +152,7 @@ var keys = map[rune]func(*App){
 		a.visual = false
 	},
 	'v': (*App).startVisual,
+	'S': (*App).sendNotes,
 	'r': (*App).openRepeatList,
 	't': func(a *App) { a.stepTour(true) },
 	'T': func(a *App) { a.stepTour(false) },

@@ -217,9 +217,30 @@ func (a *App) rebuild(wrap int) {
 			break
 		}
 	}
+	// A keyboard selection (`v`, `:`) is kept by its lines, so a rebuild that comes in the
+	// meantime, such as blame arriving for the file, doesn't end it.
+	var kept *[2]lineRef
+	if a.visual && a.selection != nil {
+		from, ok1 := a.lineOf(a.visualAnchor.oldSide, a.visualAnchor.row)
+		to, ok2 := a.lineOf(a.selection.OldSide, a.selection.Head[0])
+		if ok1 && ok2 {
+			kept = &[2]lineRef{from, to}
+		}
+	}
 	a.stream = a.buildStream(wrap)
 	a.generation++
 	a.selection = nil
+	if kept != nil {
+		pane, from, ok1 := a.lineRow(kept[0].file, kept[0].isOld, kept[0].line)
+		_, to, ok2 := a.lineRow(kept[1].file, kept[1].isOld, kept[1].line)
+		if ok1 && ok2 {
+			a.visualAnchor = sideRow{pane, from}
+			a.setVisualHead(to)
+		}
+	}
+	if a.selection == nil {
+		a.visual = false
+	}
 	if anchor != nil {
 		row := slices.Index(a.stream.right, anchor.target)
 		if row >= 0 {
@@ -838,7 +859,7 @@ func (a *App) startJob(label string, work func() Finish) {
 	a.job = &Job{label: label, done: done}
 }
 
-// spinning is true when something on screen moves: a job runs, or Claude answers a question.
+// spinning is true when something on screen moves: a job runs, or Claude answers a note.
 func (a *App) spinning() bool {
 	agePending := false
 	if v := a.definition; v != nil {
@@ -849,13 +870,12 @@ func (a *App) spinning() bool {
 	if a.job != nil || agePending {
 		return true
 	}
-	return slices.ContainsFunc(a.notes, func(n notes.Note) bool { return n.IsAsk() && n.IsOpen() && a.answered(&n) })
+	return slices.ContainsFunc(a.notes, func(n notes.Note) bool { return n.IsOpen() && a.answered(&n) })
 }
 
-// answered is true when a Claude session listens, or took this question and works on the
-// answer.
+// answered is true when Claude took this request and works on the answer.
 func (a *App) answered(note *notes.Note) bool {
-	return a.claudeWaiting || (note.ID != "" && a.answering[note.ID])
+	return note.ID != "" && a.answering[note.ID]
 }
 
 // notesStampNow is the times and sizes of the notes files.

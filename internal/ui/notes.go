@@ -690,16 +690,26 @@ func (a *App) saveDraft(postNow bool) {
 	if draft.question {
 		note.Kind = "question"
 	}
+	viaPane := draft.question && a.viaPane()
+	if viaPane {
+		a.takeForPane(note.ID)
+	}
 	if err := a.addNote(&note); err != nil {
+		if viaPane {
+			notes.Untake(a.notesFile, note.ID)
+		}
 		// Keep the text, so nothing typed is lost.
 		a.noteDraft = draft
 		a.say(err.Error())
 		return
 	}
 	writeOut(keysTyped)
-	if draft.question {
-		a.say("question saved: a Claude session that runs `ribbon wait` answers it under the lines")
-	} else {
+	switch {
+	case viaPane:
+		a.handOff(note.ID)
+	case draft.question:
+		a.say("question saved: no Claude pane in this Rex session, so ask Claude to answer it")
+	default:
 		a.say(fmt.Sprintf("note saved in %s", a.notesFile))
 	}
 	if a.pickedNote != nil && postNow {
@@ -713,7 +723,14 @@ func (a *App) saveFollowUp(draft *Draft) {
 	if text == "" {
 		return
 	}
+	viaPane := a.viaPane()
+	if viaPane {
+		a.takeForPane(draft.followUp)
+	}
 	if err := notes.FollowUp(a.notesFile, draft.followUp, text); err != nil {
+		if viaPane {
+			notes.Untake(a.notesFile, draft.followUp)
+		}
 		a.noteDraft = draft
 		a.say(err.Error())
 		return
@@ -727,7 +744,11 @@ func (a *App) saveFollowUp(draft *Draft) {
 		a.asked[draft.followUp] = true
 	}
 	writeOut(keysTyped)
-	a.say("follow-up saved: the Claude session that runs `ribbon wait` answers it in the thread")
+	if viaPane {
+		a.handOff(draft.followUp)
+		return
+	}
+	a.say("follow-up saved: no Claude pane in this Rex session, so ask Claude to answer it")
 }
 
 // addNote writes a note to the notes file, shows it, and picks it.

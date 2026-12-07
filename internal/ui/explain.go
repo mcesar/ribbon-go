@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	uv "github.com/charmbracelet/ultraviolet"
@@ -66,14 +67,15 @@ func (a *App) applyExplainMenu(key uv.Key) {
 		Artifact: notes.ExplainFile(id, diagram),
 		Editable: true,
 	}
-	// Marked before it is saved, so a `ribbon wait` never takes it; `ribbon explain` marks it
-	// again with its own process id.
+	// Marked before it is saved, so it shows as being answered from the start; `ribbon
+	// explain` marks it again with its own process id.
 	headless := !diagram && a.canExplain()
-	if headless {
-		_ = notes.MarkExplaining(a.notesFile, id, os.Getpid())
+	viaPane := !headless && a.viaPane()
+	if headless || viaPane {
+		_ = notes.MarkTaken(a.notesFile, id, os.Getpid())
 	}
 	if err := a.addNote(&note); err != nil {
-		_ = os.Remove(filepath.Join(notes.ExplainingDir(a.notesFile), id))
+		notes.Untake(a.notesFile, id)
 		a.say(err.Error())
 		return
 	}
@@ -83,9 +85,17 @@ func (a *App) applyExplainMenu(key uv.Key) {
 			a.say("explain request saved: Claude writes it now, and it opens here")
 			return
 		}
-		_ = os.Remove(filepath.Join(notes.ExplainingDir(a.notesFile), id))
+		// The headless Claude didn't start: Claude's pane writes it.
+		viaPane = a.viaPane()
+		if !viaPane {
+			notes.Untake(a.notesFile, id)
+		}
 	}
-	a.say("explain request saved: a Claude session that runs `ribbon wait` writes it, and it opens here")
+	if viaPane {
+		a.handOff(id)
+		return
+	}
+	a.say("explain request saved: no Claude pane in this Rex session, so ask Claude to write it; it opens here")
 }
 
 // canExplain says whether `ribbon explain` can write pseudo code with a headless Claude:
@@ -99,7 +109,8 @@ func (a *App) canExplain() bool {
 }
 
 // startExplain runs `ribbon explain ID` in its own session, so it finishes even when this
-// ribbon quits first. The answer comes back through the notes file.
+// ribbon quits first. The answer comes back through the notes file; a failure comes back on
+// explainFailed.
 func (a *App) startExplain(id string) error {
 	command := exec.Command(a.binary, "explain", id)
 	command.Dir = a.repoPath(".")
@@ -107,8 +118,32 @@ func (a *App) startExplain(id string) error {
 	if err := command.Start(); err != nil {
 		return err
 	}
-	go func() { _ = command.Wait() }()
+	failed := a.explainFailed
+	go func() {
+		if command.Wait() != nil {
+			select {
+			case failed <- id:
+			default:
+			}
+		}
+	}()
 	return nil
+}
+
+// explainFallback is a pseudo code request the headless Claude failed to write: it goes to
+// Claude's pane, or stays open for the person to ask Claude.
+func (a *App) explainFallback(id string) {
+	open := slices.ContainsFunc(a.notes, func(n notes.Note) bool { return n.ID == id && n.IsOpen() })
+	if !open {
+		return
+	}
+	log := filepath.Join(notes.TakenDir(a.notesFile), id+".log")
+	if a.viaPane() {
+		a.takeForPane(id)
+		a.handOff(id)
+		return
+	}
+	a.say(fmt.Sprintf("the headless Claude could not write the pseudo code (see %s): ask Claude to write it", log))
 }
 
 // openAnswered opens the files of the explain requests made in this ribbon that Claude

@@ -16,7 +16,6 @@ import (
 	"github.com/samber/lo/it"
 
 	"ribbon/internal/history"
-	"ribbon/internal/listen"
 	"ribbon/internal/model"
 	"ribbon/internal/moves"
 	"ribbon/internal/notes"
@@ -303,8 +302,8 @@ func newApp(files []*FileState, settings Settings, terminalColors termcolors.Ter
 		compared:       settings.Compared,
 		watching:       settings.Reloads != nil,
 		updated:        time.Now(),
-		claudeWaiting:  notes.ClaudeWaiting(settings.NotesFile),
-		answering:      notes.Answering(settings.NotesFile),
+		answering:      notes.Taken(settings.NotesFile),
+		explainFailed:  make(chan string, 8),
 		asked:          map[string]bool{},
 		restartable:    settings.LoadAgain != nil,
 	}
@@ -414,6 +413,9 @@ func (v *viewer) drawFrame() (page, maxPosition int, err error) {
 		if app.picker != nil {
 			drawPicker(buf, area, app, *app.picker)
 		}
+		if app.paneChoice != nil {
+			drawPaneChoice(buf, area, app, app.paneChoice)
+		}
 		if app.noteDraft != nil {
 			drawNoteEditor(buf, area, app, app.noteDraft)
 		}
@@ -440,7 +442,7 @@ func (v *viewer) drawFrame() (page, maxPosition int, err error) {
 func (v *viewer) placeImage(area Rect, view ribbons.View, emphasis []ribbons.Emphasis) error {
 	app := v.app
 	var wanted *imageKey
-	if app.picker == nil && app.noteList == nil && app.noteDraft == nil && app.repeatList == nil && app.historyList == nil && app.help == nil && app.definition == nil {
+	if app.picker == nil && app.noteList == nil && app.noteDraft == nil && app.repeatList == nil && app.historyList == nil && app.help == nil && app.definition == nil && app.paneChoice == nil {
 		wanted = &imageKey{app.wholeFile, app.generation, view}
 	}
 	if samePtr(wanted, v.lastImage) {
@@ -461,7 +463,7 @@ func (v *viewer) placeImage(area Rect, view ribbons.View, emphasis []ribbons.Emp
 }
 
 // waitForEvent waits for input and returns it; or returns nil when a background result
-// (syntax colors, blame, a reload, a notes change, a `ribbon send` command) needs a new frame.
+// (syntax colors, blame, a reload, a notes change) needs a new frame.
 func (v *viewer) waitForEvent() uv.Event {
 	app, settings := v.app, v.settings
 	for {
@@ -502,6 +504,10 @@ func (v *viewer) waitForEvent() uv.Event {
 			app.files[done.file].tokens[done.side] = done.tokens
 			return nil
 		}
+		if id, ok := tryRecv(app.explainFailed); ok {
+			app.explainFallback(id)
+			return nil
+		}
 		if diffs, ok := tryRecv(settings.Reloads); ok {
 			v.reloadFiles(diffs)
 			return nil
@@ -514,17 +520,6 @@ func (v *viewer) waitForEvent() uv.Event {
 			app.checks = new(line)
 			return nil
 		}
-		if request, ok := tryRecv(settings.Commands); ok {
-			// The client gave up on it (the editor was open): doing it now would surprise.
-			if time.Now().After(request.Deadline) {
-				continue
-			}
-			select {
-			case request.Reply <- v.runCommand(request.Command):
-			default:
-			}
-			return nil
-		}
 	}
 }
 
@@ -535,9 +530,13 @@ func (v *viewer) notesChanged() bool {
 	if app.refreshNotes() || app.checkNewBuild() {
 		return true
 	}
-	// The status line shows whether Claude waits, and how old the changes are.
-	waiting := notes.ClaudeWaiting(app.notesFile)
-	answering := notes.Answering(app.notesFile)
+	// Requests that waited for Claude's dialog to close.
+	if len(app.toSend) > 0 && app.paneChoice == nil {
+		app.sendRequests()
+		return true
+	}
+	// Which requests Claude works on, and how old the changes are on the status line.
+	answering := notes.Taken(app.notesFile)
 	if !maps.Equal(answering, app.answering) {
 		app.answering = answering
 		return true
@@ -546,33 +545,11 @@ func (v *viewer) notesChanged() bool {
 	if app.watching {
 		age = new(statusAgo(app.updated))
 	}
-	if waiting != app.claudeWaiting || !samePtr(age, v.statusAge) {
-		app.claudeWaiting = waiting
+	if !samePtr(age, v.statusAge) {
 		v.statusAge = age
 		return true
 	}
 	return false
-}
-
-// runCommand does a `ribbon send` command. Reload reads the diff again here, because only
-// the loop can restart the highlighter.
-func (v *viewer) runCommand(command listen.Command) listen.Reply {
-	app := v.app
-	switch {
-	case command.Kind != listen.Reload:
-		return app.command(command)
-	case v.settings.LoadAgain == nil:
-		return listen.Error("this diff came from a patch or from git's temporary files; it can't be read again")
-	}
-	changed := v.reloadFiles(v.settings.LoadAgain())
-	app.loadNotes()
-	app.rebuild(app.stream.wrap)
-	if !changed {
-		return listen.Error("no changes now; the view keeps the old ones")
-	}
-	return listen.Ok(struct {
-		Files int `json:"files"`
-	}{len(app.files)})
 }
 
 // handleEvents applies next and every event already queued after it, so a wheel burst draws
