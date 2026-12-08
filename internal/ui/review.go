@@ -96,7 +96,7 @@ func (a *App) post(noteIndexes []int, verdict github.Verdict, summary string) {
 		ids := slices.Collect(it.FilterMap(slices.Values(chosen), func(n notes.Note) (string, bool) { return n.ID, n.ID != "" }))
 		return func(app *App) {
 			if err != nil {
-				app.say(err.Error())
+				app.fail(err.Error())
 				return
 			}
 			onLines, inText := count, elsewhereCount
@@ -109,7 +109,7 @@ func (a *App) post(noteIndexes []int, verdict github.Verdict, summary string) {
 			if marked == nil {
 				app.say(fmt.Sprintf("posted the review (%s) with %s%s: %s", verdict.Name(), comments, text, url))
 			} else {
-				app.say(fmt.Sprintf("posted (%s), but could not mark the notes: %s", url, marked.Error()))
+				app.fail(fmt.Sprintf("posted (%s), but could not mark the notes: %s", url, marked.Error()))
 			}
 		}
 	})
@@ -142,13 +142,13 @@ func (a *App) postNow(note int) {
 		}
 		return func(app *App) {
 			if err != nil {
-				app.say(err.Error())
+				app.fail(err.Error())
 				return
 			}
 			if marked := app.markPosted(ids); marked == nil {
 				app.say(fmt.Sprintf("posted: %s", url))
 			} else {
-				app.say(fmt.Sprintf("posted (%s), but could not mark the note: %s", url, marked.Error()))
+				app.fail(fmt.Sprintf("posted (%s), but could not mark the note: %s", url, marked.Error()))
 			}
 		}
 	})

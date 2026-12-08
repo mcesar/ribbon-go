@@ -521,8 +521,11 @@ func drawStatus(buf *Buffer, area Rect, app *App, file int) {
 	clearArea(buf, area, style)
 	// Modes that take the line: what was typed, and the keys that work in them.
 	message := ""
+	// asking: the line is a question that waits for a key, drawn in its own color.
+	asking := false
 	switch {
 	case app.review != nil:
+		asking = true
 		if pr := app.pullRequest; pr != nil {
 			review := app.review
 			var noteText string
@@ -541,6 +544,7 @@ func drawStatus(buf *Buffer, area Rect, app *App, file int) {
 			}
 		}
 	case app.explainMenu:
+		asking = true
 		message = " explain with:  p pseudo code  d diagram   Esc cancel"
 	case app.visual && app.notice == nil:
 		lines := app.selectedLines()
@@ -554,6 +558,7 @@ func drawStatus(buf *Buffer, area Rect, app *App, file int) {
 		}
 		message = fmt.Sprintf(" VISUAL %d %s   %sj/k extend  o other end  J/K move  y copy  a note  ? ask  E explain  %se edit  Esc cancel", lines, plural(lines, "line"), tourKeys, changeKeys)
 	case app.copyMenu:
+		asking = true
 		message = " copy:  p path  a absolute path  f file name  l path:line  c change   Esc cancel"
 	case app.noteDraft != nil:
 		message = " typing a note"
@@ -561,6 +566,10 @@ func drawStatus(buf *Buffer, area Rect, app *App, file int) {
 		message = fmt.Sprintf(" :%s█   line: 42  lines: 40-52  old side: o42  other file: main.rs:42   Enter go  Esc cancel", *app.gotoText)
 	case app.job != nil:
 		message = fmt.Sprintf(" %c %s…   Esc stop waiting", spinner(), app.job.label)
+	case app.notice != nil && app.noticeFailed:
+		style = app.theme.failed()
+		clearArea(buf, area, style)
+		message = " ✗ " + *app.notice
 	case app.notice != nil:
 		message = " " + *app.notice
 	case app.search != nil && app.search.Editing:
@@ -568,6 +577,10 @@ func drawStatus(buf *Buffer, area Rect, app *App, file int) {
 	case app.search != nil:
 		found := app.search
 		message = fmt.Sprintf(" match %d/%d   /%s   n/N next/previous  Esc clear search  K keys", found.Current+1, len(found.Matches), found.Query)
+	}
+	if asking {
+		style = app.theme.asking()
+		clearArea(buf, area, style)
 	}
 	if message != "" {
 		setLine(buf, area.X, area.Y, LineStyled(message, style), area.Width)

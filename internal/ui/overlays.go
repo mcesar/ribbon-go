@@ -353,7 +353,7 @@ func (a *App) lookUp(name string, revision *string, near string, oldSide, nested
 		return func(app *App) {
 			switch {
 			case err != nil:
-				app.say(fmt.Sprintf("cannot look up %s: %s", name, err.Error()))
+				app.fail(fmt.Sprintf("cannot look up %s: %s", name, err.Error()))
 			case len(results) == 0:
 				app.say(fmt.Sprintf("no definition of %s found", name))
 			default:
@@ -539,7 +539,7 @@ func (a *App) goToDefinition(inDiff bool) {
 	})
 	if inDiff && file >= 0 {
 		if err := a.selectLines(file, view.oldSide, definition.Line, last); err != nil {
-			a.say(err.Error())
+			a.fail(err.Error())
 		}
 		return
 	}

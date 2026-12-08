@@ -76,7 +76,7 @@ func (a *App) applyExplainMenu(key uv.Key) {
 	}
 	if err := a.addNote(&note); err != nil {
 		notes.Untake(a.notesFile, id)
-		a.say(err.Error())
+		a.fail(err.Error())
 		return
 	}
 	a.asked[id] = true
@@ -143,7 +143,7 @@ func (a *App) explainFallback(id string) {
 		a.handOff(id)
 		return
 	}
-	a.say(fmt.Sprintf("the headless Claude could not write the pseudo code (see %s): ask Claude to write it", log))
+	a.fail(fmt.Sprintf("the headless Claude could not write the pseudo code (see %s): ask Claude to write it", log))
 }
 
 // openAnswered opens the files of the explain requests made in this ribbon that Claude
@@ -182,7 +182,7 @@ func (a *App) showArtifact(relative string) {
 		err := openPopup(block, path)
 		return func(a *App) {
 			if err != nil {
-				a.say(err.Error())
+				a.fail(err.Error())
 			}
 		}
 	})

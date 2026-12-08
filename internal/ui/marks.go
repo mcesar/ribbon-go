@@ -105,7 +105,7 @@ func (a *App) nextUncovered() {
 		case a.coverageFile == nil:
 			a.say("no coverage file: give one with --coverage lcov.info")
 		case a.coverageError != nil:
-			a.say(*a.coverageError)
+			a.fail(*a.coverageError)
 		default:
 			a.say("every changed line ran in the tests")
 		}
@@ -128,7 +128,7 @@ func (a *App) nextUncovered() {
 	}
 	count := len(places)
 	if err := a.selectLines(file, false, first+1, last+1); err != nil {
-		a.say(err.Error())
+		a.fail(err.Error())
 		return
 	}
 	stale := ""
@@ -354,7 +354,7 @@ func (a *App) toggleReviewed() {
 		changes[i] = reviewed.Change{Hash: a.files[t[0]].blockHash[t[1]], Path: a.files[t[0]].diff.NewName}
 	}
 	if err := reviewed.Set(a.reviewedFile, changes, mark); err != nil {
-		a.say(err.Error())
+		a.fail(err.Error())
 		return
 	}
 	for _, c := range changes {
@@ -500,7 +500,7 @@ func (a *App) jumpToOtherEnd() {
 	}
 	message := fmt.Sprintf("moved from %s to %s  (m: back)", place(found.OldFile, true, found.Old.Start, found.Old.End), place(found.NewFile, false, found.New.Start, found.New.End))
 	if err := a.selectLines(file, oldSide, rng.Start+1, rng.End); err != nil {
-		a.say(err.Error())
+		a.fail(err.Error())
 		return
 	}
 	a.say(message)

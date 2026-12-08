@@ -225,7 +225,7 @@ func (a *App) applyGotoKey(key uv.Key) {
 	case key.Code == uv.KeyEnter:
 		a.gotoText = nil
 		if err := a.goToLines(*text); err != nil {
-			a.say(err.Error())
+			a.fail(err.Error())
 		}
 	case key.Text != "":
 		*text += key.Text
@@ -733,7 +733,7 @@ func (a *App) copySelection() {
 		return
 	}
 	if err := selection.Copy(text); err != nil {
-		a.say(fmt.Sprintf("copy failed: %s", err))
+		a.fail(fmt.Sprintf("copy failed: %s", err))
 	} else {
 		a.say(fmt.Sprintf("copied %d %s (%d characters)", count, plural(count, "line"), utf8.RuneCountInString(text)))
 	}

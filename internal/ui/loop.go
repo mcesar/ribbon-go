@@ -316,7 +316,7 @@ func newApp(files []*FileState, settings Settings, terminalColors termcolors.Ter
 	app.spawnBlame()
 	app.markCoverage()
 	if app.coverageError != nil {
-		app.notice = app.coverageError
+		app.fail(*app.coverageError)
 	}
 	// The view opens on the first change.
 	if len(app.stream.blocks) > 0 {
@@ -486,7 +486,7 @@ func (v *viewer) waitForEvent() uv.Event {
 					finish(app)
 				} else {
 					// The goroutine died (a panic) without an answer.
-					app.say(fmt.Sprintf("failed while %s", label))
+					app.fail(fmt.Sprintf("failed while %s", label))
 				}
 				return nil
 			default:
@@ -587,7 +587,7 @@ func (v *viewer) openEditor(path string, line int) {
 	v.lastImage = nil
 	switch {
 	case edited != nil:
-		v.app.say(fmt.Sprintf("cannot open the editor: %s", edited))
+		v.app.fail(fmt.Sprintf("cannot open the editor: %s", edited))
 	case v.settings.Reloads == nil && v.settings.LoadAgain != nil:
 		// With --watch, the watcher sees the change; otherwise read the files again.
 		v.reloadFiles(v.settings.LoadAgain())

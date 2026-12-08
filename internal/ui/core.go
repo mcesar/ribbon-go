@@ -365,7 +365,7 @@ func (a *App) copyText(text, what string) {
 	lines := len(splitLines(text))
 	switch err := selection.Copy(text); {
 	case err != nil:
-		a.say(fmt.Sprintf("copy failed: %s", err))
+		a.fail(fmt.Sprintf("copy failed: %s", err))
 	case lines > 1:
 		a.say(fmt.Sprintf("copied %s (%d lines)", what, lines))
 	default:

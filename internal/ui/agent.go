@@ -117,7 +117,7 @@ func (a *App) dropRequests(why string) {
 		notes.Untake(a.notesFile, id)
 	}
 	a.toSend = nil
-	a.say(why + ": the request stays open, so ask Claude to answer it")
+	a.fail(why + ": the request stays open, so ask Claude to answer it")
 }
 
 // requestsText is the message for Claude: each request, then where to answer.

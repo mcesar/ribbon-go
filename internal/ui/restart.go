@@ -59,12 +59,12 @@ type savedFold struct {
 // from stdin or from git's external-diff hook can't be read again, so those don't restart.
 func (a *App) restart() *Outcome {
 	if !a.restartable {
-		a.say("can't restart: this diff can't be read again (it came from stdin or git)")
+		a.fail("can't restart: this diff can't be read again (it came from stdin or git)")
 		return nil
 	}
 	state := a.saveState()
 	if err := notes.WriteJSON(RestartFile(a.notesFile), state); err != nil {
-		a.say("can't restart: " + err.Error())
+		a.fail("can't restart: " + err.Error())
 		return nil
 	}
 	return new(Restart)

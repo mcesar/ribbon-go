@@ -916,6 +916,16 @@ func (t *Theme) panel() Style {
 	return Style{}.WithBg(Reset).WithFg(Reset)
 }
 
+// failed styles an error on the status line: white on red, bold.
+func (t *Theme) failed() Style {
+	return Style{}.WithBg(t.changeColor(true)).WithFg(White).Add(Bold)
+}
+
+// asking styles a question on the status line, which waits for a key: black on yellow, bold.
+func (t *Theme) asking() Style {
+	return Style{}.WithBg(Yellow).WithFg(Black).Add(Bold)
+}
+
 // fileTitle styles file names: bold, and yellow on the terminal palette.
 func (t *Theme) fileTitle() Style {
 	if t.rgb != nil {
@@ -1094,7 +1104,9 @@ type App struct {
 	gutter bool
 	// notice is a short message that replaces the key help until the next key.
 	notice *string
-	search *search.Search
+	// noticeFailed: the notice is an error, drawn in red so it is seen.
+	noticeFailed bool
+	search       *search.Search
 	// word is the word a click highlights, whole, on both sides; and how often it is on each
 	// side of the diff (old, new).
 	word *wordUses
@@ -1306,4 +1318,7 @@ type DefinitionView struct {
 const definitionHeader uint16 = 2
 
 // say sets the notice.
-func (a *App) say(text string) { a.notice = &text }
+func (a *App) say(text string) { a.notice, a.noticeFailed = &text, false }
+
+// fail sets the notice to an error.
+func (a *App) fail(text string) { a.notice, a.noticeFailed = &text, true }

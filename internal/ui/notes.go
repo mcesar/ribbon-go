@@ -149,13 +149,13 @@ func (a *App) loadNotes() {
 	a.notesStamp = a.notesStampNow()
 	loaded, err := notes.Load(a.notesFile, true)
 	if err != nil {
-		a.say(err.Error())
+		a.fail(err.Error())
 		return
 	}
 	if a.agentFile != nil {
 		agent, err := notes.Load(*a.agentFile, false)
 		if err != nil {
-			a.say(err.Error())
+			a.fail(err.Error())
 		} else {
 			loaded = append(loaded, agent...)
 		}
@@ -178,7 +178,7 @@ func (a *App) loadTour() {
 		a.tour = nil
 		a.tourStop = nil
 	case err != nil:
-		a.say(err.Error())
+		a.fail(err.Error())
 	case a.tour != nil && sameStops(a.tour, loaded):
 		// The same stops with new line ranges (the code above them moved): keep the place.
 		a.tour = loaded
@@ -263,7 +263,7 @@ func (a *App) stepTour(forward bool) {
 		}
 		a.say(fmt.Sprintf("%sstop %d/%d  (t next, T back)", title, index+1, count))
 	} else {
-		a.say(fmt.Sprintf("stop %d/%d: %s", index+1, count, err.Error()))
+		a.fail(fmt.Sprintf("stop %d/%d: %s", index+1, count, err.Error()))
 	}
 }
 
@@ -445,11 +445,11 @@ func (a *App) deleteNote(note int) {
 	}
 	found := &a.notes[note]
 	if !found.Editable || found.ID == "" {
-		a.say("notes from --agent-context can't be deleted")
+		a.fail("notes from --agent-context can't be deleted")
 		return
 	}
 	if err := notes.Remove(a.notesFile, found.ID); err != nil {
-		a.say(err.Error())
+		a.fail(err.Error())
 		return
 	}
 	a.say("note deleted")
@@ -471,7 +471,7 @@ func (a *App) decide(note int, status string, advance bool) {
 	}
 	id := found.ID
 	if err := notes.SetStatus(a.notesFile, id, status); err != nil {
-		a.say(err.Error())
+		a.fail(err.Error())
 		return
 	}
 	a.loadNotes()
@@ -700,7 +700,7 @@ func (a *App) saveDraft(postNow bool) {
 		}
 		// Keep the text, so nothing typed is lost.
 		a.noteDraft = draft
-		a.say(err.Error())
+		a.fail(err.Error())
 		return
 	}
 	writeOut(keysTyped)
@@ -732,7 +732,7 @@ func (a *App) saveFollowUp(draft *Draft) {
 			notes.Untake(a.notesFile, draft.followUp)
 		}
 		a.noteDraft = draft
-		a.say(err.Error())
+		a.fail(err.Error())
 		return
 	}
 	a.selection = nil

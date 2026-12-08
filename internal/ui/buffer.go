@@ -22,6 +22,7 @@ type Color = color.Color
 // The named colors are palette indexes, as ratatui writes them.
 var (
 	Black    Color = ansi.IndexedColor(0)
+	White    Color = ansi.IndexedColor(15)
 	Red      Color = ansi.IndexedColor(1)
 	Green    Color = ansi.IndexedColor(2)
 	Yellow   Color = ansi.IndexedColor(3)
