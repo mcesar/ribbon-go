@@ -538,7 +538,7 @@ func anyUndecided(list []notes.Note) bool {
 	return slices.ContainsFunc(list, func(n notes.Note) bool { return n.IsUndecided() })
 }
 
-// startNote is `a`: start a note on the selected lines, or on the line `e` would open.
+// startNote is `a`: start a note where draftTarget says.
 func (a *App) startNote() { a.startDraft(false) }
 
 // startDraft: `a` writes a note; `?` asks a question.
@@ -562,8 +562,9 @@ func (a *App) startDraft(question bool) {
 	writeOut(keysTyping)
 }
 
-// draftTarget is where a note goes: the selected lines, or the line `e` would open. False
-// when there is no such line.
+// draftTarget is where a note goes: the selected lines; else the lines of the note picked with
+// } / { (saving a note or question picks it), while it is on screen; else the line `e` would
+// open. False when there is no such line.
 func (a *App) draftTarget() (*Draft, bool) {
 	var file, first, last int
 	var oldSide, ok bool
@@ -579,6 +580,8 @@ func (a *App) draftTarget() (*Draft, bool) {
 			i := slices.IndexFunc(lines, func(m lineRef) bool { return m.isOld == l.isOld && m.file == l.file })
 			file, oldSide, first, last, ok = l.file, l.isOld, lines[i].line, l.line, true
 		}
+	} else if f, side, from, to, found := a.pickedNoteLines(); found {
+		file, oldSide, first, last, ok = f, side, from, to, true
 	} else if f, side, from, to, found := a.tourLines(); found {
 		file, oldSide, first, last, ok = f, side, from, to, true
 	} else if f, line, found := a.focus(); found {
@@ -600,6 +603,20 @@ func (a *App) draftTarget() (*Draft, bool) {
 		}
 	}
 	return &Draft{path: diff.name(oldSide), oldSide: oldSide, rng: [2]int{first + 1, last + 1}, anchor: lines[last], lineY: lineY}, true
+}
+
+// pickedNoteLines is the file, side, and 0-based first and last line of the note picked with
+// } / {, when it is on screen and its file is in the diff.
+func (a *App) pickedNoteLines() (file int, oldSide bool, first, last int, ok bool) {
+	if a.pickedNote == nil || *a.pickedNote >= a.labelStart || !a.noteOnScreen(*a.pickedNote) {
+		return 0, false, 0, 0, false
+	}
+	note := &a.notes[*a.pickedNote]
+	file, err := a.fileNamed(note.Path, note.OldSide)
+	if err != nil {
+		return 0, false, 0, 0, false
+	}
+	return file, note.OldSide, note.Range[0] - 1, note.Range[1] - 1, true
 }
 
 // applyDraftKey is typing a note. Enter saves; Shift-Enter (or Alt-Enter, or Ctrl-J, for

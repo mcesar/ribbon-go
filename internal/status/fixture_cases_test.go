@@ -62,7 +62,8 @@ func TestMatchesFixtureCases(t *testing.T) {
 					want = append(want, HelpRow{Key: *r[0], HasKey: true, Text: *r[1]})
 				}
 			}
-			if got := withoutGoOnlyKeys(HelpRows(filter)); !slices.Equal(got, want) {
+			want = withoutKeys(want, goChangedKeys)
+			if got := withoutKeys(withoutGoOnlyKeys(HelpRows(filter)), goChangedKeys); !slices.Equal(got, want) {
 				t.Errorf("HelpRows(%q) = %v, want %v", filter, got, want)
 			}
 		case "bar":
@@ -84,9 +85,16 @@ func TestMatchesFixtureCases(t *testing.T) {
 // goOnlyKeys are keys the Rust ribbon, which made the fixtures, does not have.
 var goOnlyKeys = []string{"E", "} then ?", "Ctrl-R", "S"}
 
+// goChangedKeys are keys whose text differs from the Rust ribbon's, so the filters match
+// them differently: the test leaves them out on both sides.
+var goChangedKeys = []string{"a"}
+
 // withoutGoOnlyKeys drops the rows of goOnlyKeys, and group titles left with no keys.
-func withoutGoOnlyKeys(rows []HelpRow) []HelpRow {
-	rows = slices.DeleteFunc(rows, func(r HelpRow) bool { return slices.Contains(goOnlyKeys, r.Key) })
+func withoutGoOnlyKeys(rows []HelpRow) []HelpRow { return withoutKeys(rows, goOnlyKeys) }
+
+// withoutKeys drops the rows of keys, and group titles left with no keys.
+func withoutKeys(rows []HelpRow, keys []string) []HelpRow {
+	rows = slices.DeleteFunc(slices.Clone(rows), func(r HelpRow) bool { return r.HasKey && slices.Contains(keys, r.Key) })
 	var out []HelpRow
 	for i, r := range rows {
 		if !r.HasKey && (i+1 == len(rows) || !rows[i+1].HasKey) {

@@ -192,7 +192,7 @@ var Keys = []KeyGroup{
 		{"Esc", "clear the selection"},
 	}},
 	{"Notes and Claude", []KeyHelp{
-		{"a", "add a note for Claude on the selected lines"},
+		{"a", "add a note for Claude on the selected lines; with none, on the lines of the note picked with } / { (the last one saved)"},
 		{"?", "ask Claude about the selected lines"},
 		{"} then ?", "on an answered question or explain request: ask a follow-up, which the same Claude session answers in its thread"},
 		{"E", "pseudo code or a diagram of the selected lines, from Claude, in a Rex popup (a headless Claude writes pseudo code when the claude command is installed); with no selection, on a request picked with } / {, open it again"},
