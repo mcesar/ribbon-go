@@ -873,8 +873,12 @@ def describe_cell(cell):
 
 
 def compare_images(images_r, images_g, tol, frac):
+    # How many frames a screen takes depends on how background results (blame, colors) are
+    # grouped into redraws, so with different counts only the image left on screen counts.
     if len(images_r) != len(images_g):
-        return f"kitty images: rust sent {len(images_r)} ({kinds(images_r)}), go sent {len(images_g)} ({kinds(images_g)})"
+        if not images_r or not images_g:
+            return f"kitty images: rust sent {len(images_r)} ({kinds(images_r)}), go sent {len(images_g)} ({kinds(images_g)})"
+        images_r, images_g = images_r[-1:], images_g[-1:]
     for k, (a, b) in enumerate(zip(images_r, images_g)):
         if a["kind"] != b["kind"]:
             return f"kitty image {k}: rust {a['kind']}, go {b['kind']}"

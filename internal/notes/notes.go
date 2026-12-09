@@ -347,11 +347,18 @@ func WriteJSON[T any](path string, value T) error {
 	if err := EnsureIgnored(dir); err != nil {
 		return err
 	}
-	temporary := path + ".tmp"
-	if err := os.WriteFile(temporary, append(data, '\n'), 0o666); err != nil {
+	// A temporary file of its own, so two ribbon processes writing at once don't share one.
+	temporary, err := os.CreateTemp(dir, filepath.Base(path)+".*.tmp")
+	if err != nil {
 		return err
 	}
-	return os.Rename(temporary, path)
+	defer os.Remove(temporary.Name())
+	_, err = temporary.Write(append(data, '\n'))
+	err = errors.Join(err, temporary.Chmod(0o644), temporary.Close())
+	if err != nil {
+		return err
+	}
+	return os.Rename(temporary.Name(), path)
 }
 
 // Add writes a note to the notes file.

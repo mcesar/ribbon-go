@@ -942,9 +942,10 @@ func unbounded[T any]() (chan<- T, <-chan T) {
 }
 
 // spawnWatcher checks for changes every `interval` and sends each new set of changed files to
-// the viewer.
+// the viewer. The channel holds only the newest set: an older one the viewer has not taken
+// yet is dropped, as the newer one replaces it.
 func spawnWatcher(options *Options, highlighter *highlight.Highlighter, interval time.Duration, last string) <-chan []ui.FileDiff {
-	sender, reloads := unbounded[[]ui.FileDiff]()
+	reloads := make(chan []ui.FileDiff, 1)
 	go func() {
 		for {
 			time.Sleep(interval)
@@ -952,11 +953,19 @@ func spawnWatcher(options *Options, highlighter *highlight.Highlighter, interval
 			if now == last {
 				continue
 			}
-			last = now
-			// A file caught in the middle of a save can fail to read; the next check tries again.
-			if diffs, err := load(options, highlighter, false); err == nil {
-				sender <- fileDiffs(diffs)
+			// A file caught in the middle of a save can fail to read: keep the old signature, so
+			// the next check tries again.
+			diffs, err := load(options, highlighter, false)
+			if err != nil {
+				continue
 			}
+			last = now
+			// The only sender: after the drop there is room, so the send does not block.
+			select {
+			case <-reloads:
+			default:
+			}
+			reloads <- fileDiffs(diffs)
 		}
 	}()
 	return reloads
@@ -1385,15 +1394,15 @@ func run() (_ int, err error) {
 		reloads = spawnWatcher(options.clone(), highlighter, *watch, last)
 	}
 	// After the editor closes, read the files again (a patch or git's temporary files can't be).
-	var loadAgain func() []ui.FileDiff
+	var loadAgain func() ([]ui.FileDiff, error)
 	if s := source(options); s != SourcePatch && s != SourceExternal {
 		again := options.clone()
-		loadAgain = func() []ui.FileDiff {
+		loadAgain = func() ([]ui.FileDiff, error) {
 			diffs, err := load(again, highlighter, false)
 			if err != nil {
-				return []ui.FileDiff{}
+				return nil, err
 			}
-			return fileDiffs(diffs)
+			return fileDiffs(diffs), nil
 		}
 	}
 	// Checks change while the view is open: ask every 30 seconds.

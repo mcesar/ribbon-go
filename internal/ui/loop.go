@@ -463,9 +463,13 @@ func (v *viewer) placeImage(area Rect, view ribbons.View, emphasis []ribbons.Emp
 }
 
 // waitForEvent waits for input and returns it; or returns nil when a background result
-// (syntax colors, blame, a reload, a notes change) needs a new frame.
+// (syntax colors, blame, a reload, a notes change) needs a new frame. It waits on the keys and
+// every background channel at once, and takes all the results that are ready before one
+// frame, so results that come together don't each wait for a key timeout and a redraw.
 func (v *viewer) waitForEvent() uv.Event {
-	app, settings := v.app, v.settings
+	app := v.app
+	timer := time.NewTimer(time.Hour)
+	defer timer.Stop()
 	for {
 		// Claude, or a person in another terminal, can change the notes file at any time.
 		if time.Since(v.notesChecked) >= time.Second {
@@ -474,53 +478,114 @@ func (v *viewer) waitForEvent() uv.Event {
 				return nil
 			}
 		}
-		if next := nextEvent(v.t, 50*time.Millisecond); next != nil {
-			return next
-		}
-		if app.job != nil {
-			select {
-			case finish, ok := <-app.job.done:
-				label := app.job.label
-				app.job = nil
-				if ok {
-					finish(app)
-				} else {
-					// The goroutine died (a panic) without an answer.
-					app.fail(fmt.Sprintf("failed while %s", label))
-				}
-				return nil
-			default:
-			}
-		}
-		if age, ok := tryRecv(app.ages); ok {
-			app.definitionAges[age.key] = age.commit
-			return nil
-		}
-		if app.spinning() && time.Since(v.spun) >= 100*time.Millisecond {
+		if app.spinning() && time.Since(v.spun) >= spinInterval {
 			v.spun = time.Now()
 			return nil
 		}
-		if done, ok := tryRecv(v.highlights.results); ok {
-			app.files[done.file].tokens[done.side] = done.tokens
-			return nil
+		wait := time.Second - time.Since(v.notesChecked)
+		if app.spinning() {
+			wait = min(wait, spinInterval-time.Since(v.spun))
 		}
-		if id, ok := tryRecv(app.explainFailed); ok {
+		timer.Reset(max(wait, 0))
+		var jobDone <-chan Finish
+		if app.job != nil {
+			jobDone = app.job.done
+		}
+		select {
+		case e := <-v.t.Events():
+			return normalized(e)
+		case <-timer.C:
+			continue
+		case finish, ok := <-jobDone:
+			v.finishJob(finish, ok)
+		case age, ok := <-app.ages:
+			v.takeAge(age, ok)
+		case done, ok := <-v.highlights.results:
+			v.takeHighlight(done, ok)
+		case id := <-app.explainFailed:
 			app.explainFallback(id)
-			return nil
-		}
-		if diffs, ok := tryRecv(settings.Reloads); ok {
+		case diffs := <-v.settings.Reloads:
 			v.reloadFiles(diffs)
-			return nil
-		}
-		if b, ok := tryRecv(app.blames); ok {
-			app.takeBlame(b.name, b.blame)
-			return nil
-		}
-		if line, ok := tryRecv(settings.Checks); ok {
+		case b, ok := <-app.blames:
+			v.takeBlame(b, ok)
+		case line := <-v.settings.Checks:
 			app.checks = new(line)
-			return nil
+		}
+		v.drainBackground()
+		return nil
+	}
+}
+
+// spinInterval is how often a spinner moves.
+const spinInterval = 100 * time.Millisecond
+
+// drainBackground takes every background result that is ready now, without waiting.
+func (v *viewer) drainBackground() {
+	app := v.app
+	for {
+		var jobDone <-chan Finish
+		if app.job != nil {
+			jobDone = app.job.done
+		}
+		select {
+		case finish, ok := <-jobDone:
+			v.finishJob(finish, ok)
+		case age, ok := <-app.ages:
+			v.takeAge(age, ok)
+		case done, ok := <-v.highlights.results:
+			v.takeHighlight(done, ok)
+		case id := <-app.explainFailed:
+			app.explainFallback(id)
+		case diffs := <-v.settings.Reloads:
+			v.reloadFiles(diffs)
+		case b, ok := <-app.blames:
+			v.takeBlame(b, ok)
+		case line := <-v.settings.Checks:
+			app.checks = new(line)
+		default:
+			return
 		}
 	}
+}
+
+// finishJob takes the answer of the job the status line waits on. Not ok: the goroutine died
+// (a panic) without an answer.
+func (v *viewer) finishJob(finish Finish, ok bool) {
+	app := v.app
+	label := app.job.label
+	app.job = nil
+	if ok {
+		finish(app)
+	} else {
+		app.fail(fmt.Sprintf("failed while %s", label))
+	}
+}
+
+// The channels below are closed when their goroutine ends: then they are dropped, because a
+// closed channel would wake the select at once, again and again.
+
+func (v *viewer) takeAge(age ageResult, ok bool) {
+	if !ok {
+		v.app.ages = nil
+		return
+	}
+	v.app.definitionAges[age.key] = age.commit
+}
+
+func (v *viewer) takeHighlight(done highlighted, ok bool) {
+	if !ok {
+		v.highlights.results = nil
+		return
+	}
+	v.app.files[done.file].tokens[done.side] = done.tokens
+}
+
+func (v *viewer) takeBlame(b blameResult, ok bool) {
+	if !ok {
+		v.app.blames = nil
+		return
+	}
+	v.app.takeBlame(b.name, b.blame)
 }
 
 // notesChanged reads the notes file and the status line's facts again, and says whether
@@ -590,7 +655,13 @@ func (v *viewer) openEditor(path string, line int) {
 		v.app.fail(fmt.Sprintf("cannot open the editor: %s", edited))
 	case v.settings.Reloads == nil && v.settings.LoadAgain != nil:
 		// With --watch, the watcher sees the change; otherwise read the files again.
-		v.reloadFiles(v.settings.LoadAgain())
+		diffs, err := v.settings.LoadAgain()
+		if err != nil {
+			// Not "no changes": the old files stay on screen, and the error says why.
+			v.app.fail(fmt.Sprintf("cannot read the files again: %s", err))
+			return
+		}
+		v.reloadFiles(diffs)
 	}
 }
 

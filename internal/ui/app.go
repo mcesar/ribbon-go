@@ -172,7 +172,7 @@ type Settings struct {
 	// Reloads, with `--watch`: a fresh set of changed files whenever they change on disk.
 	Reloads <-chan []FileDiff
 	// LoadAgain reads the changed files again, after the editor closes (without `--watch`).
-	LoadAgain func() []FileDiff
+	LoadAgain func() ([]FileDiff, error)
 	// ScrollOff is the rows kept above a change, a match, or a note the view jumps to, and
 	// around the cursor of a keyboard selection.
 	ScrollOff int
