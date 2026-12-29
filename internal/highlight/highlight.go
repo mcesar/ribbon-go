@@ -214,7 +214,12 @@ func tokenise(lexer chroma.Lexer, lines []string) ([][]chroma.Token, bool) {
 	}
 	out := make([][]chroma.Token, len(lines))
 	i := 0
+	rust := lexer.Config().Name == "Rust"
 	for tok := it(); tok != chroma.EOF; tok = it() {
+		// Chroma calls Rust's doc comments strings.
+		if rust && tok.Type == chroma.LiteralStringDoc {
+			tok.Type = chroma.Comment
+		}
 		for part := range strings.SplitAfterSeq(tok.Value, "\n") {
 			text := strings.TrimSuffix(part, "\n")
 			if text != "" && i < len(lines) {

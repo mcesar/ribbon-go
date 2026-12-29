@@ -36,6 +36,17 @@ func TestFindsCommentsInAnyTheme(t *testing.T) {
 	}
 }
 
+func TestRustDocCommentsAreComments(t *testing.T) {
+	defer try.F(t.Fatal)
+	h := try.E1(New(DefaultTheme))
+	lines := []string{"/// doc", "//! doc", "/** doc", "  more */ x // note", "/* plain", " */", "//// plain"}
+	for i, ranges := range h.CommentRanges("a.rs", lines, []bool{true, true, true, true, true, true, true}) {
+		if len(ranges) == 0 {
+			t.Errorf("line %d has no comment", i)
+		}
+	}
+}
+
 func TestTerminalThemeUsesThePalette(t *testing.T) {
 	defer try.F(t.Fatal)
 	h := try.E1(New(DefaultTheme))
