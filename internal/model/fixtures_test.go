@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -152,6 +153,12 @@ func TestModelMatchesFixtures(t *testing.T) {
 		line := scanner.Text()
 		head, rest, _ := strings.Cut(line, " ")
 		if skip && head != "CASE" && head != "CTXFILE" && head != "CTX" {
+			continue
+		}
+		// The Rust version lost lines, or put lines that do not pair side by side, when an ignored
+		// change was next to a fold.
+		if (strings.HasPrefix(name, "172 ") || strings.HasPrefix(name, "247 ")) &&
+			slices.Contains([]string{"LEFT", "RIGHT", "DBLOCKS", "SBLOCKS", "FOLDS", "TOPS", "POS", "BSTART"}, head) {
 			continue
 		}
 		switch head {

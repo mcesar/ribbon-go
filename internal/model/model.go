@@ -467,20 +467,82 @@ func (d *Display) quietRegion(m *Model, aStart, aEnd, bStart, bEnd int, before, 
 			tail = n
 		}
 		if head+tail+minFold <= min(la, lb) {
+			hidden := hiddenPart(m, Block{A0: aStart, A1: aEnd, B0: bStart, B1: bEnd}, head, tail)
 			d.padLastChange()
-			for i := range head {
-				d.Left = append(d.Left, Line(aStart+i))
-				d.Right = append(d.Right, Line(bStart+i))
-			}
-			d.foldWithContext(m, aStart+head, aEnd-tail, bStart+head, bEnd-tail, bEnd-tail, opened)
-			for i := range tail {
-				d.Left = append(d.Left, Line(aEnd-tail+i))
-				d.Right = append(d.Right, Line(bEnd-tail+i))
-			}
+			d.pushContext(m, Block{A0: aStart, A1: hidden.A0, B0: bStart, B1: hidden.B0})
+			d.foldWithContext(m, hidden.A0, hidden.A1, hidden.B0, hidden.B1, hidden.B1, opened)
+			d.pushContext(m, Block{A0: hidden.A1, A1: aEnd, B0: hidden.B1, B1: bEnd})
 			return
 		}
 	}
 	d.unfolded(m, aStart, aEnd, bStart, bEnd)
+}
+
+// hiddenPart is what a fold hides of a stretch that has `head` lines of context before the fold
+// and `tail` after it. The lines at both edges pair up. For that, a quiet change with uneven
+// sides is all in the context, when it fits, or all in the fold.
+func hiddenPart(m *Model, s Block, head, tail int) Block {
+	uneven := unevenChanges(m, s)
+	hidden := s
+	left := head
+	for _, q := range uneven {
+		before, rows := q.A0-hidden.A0, max(q.A1-q.A0, q.B1-q.B0)
+		if before >= left {
+			break
+		}
+		left -= before
+		if rows > left {
+			hidden.A0, hidden.B0, left = q.A0, q.B0, 0
+			break
+		}
+		hidden.A0, hidden.B0 = q.A1, q.B1
+		left -= rows
+	}
+	hidden.A0 += left
+	hidden.B0 += left
+	left = tail
+	for _, q := range slices.Backward(uneven) {
+		after, rows := hidden.A1-q.A1, max(q.A1-q.A0, q.B1-q.B0)
+		if after >= left {
+			break
+		}
+		left -= after
+		if rows > left {
+			hidden.A1, hidden.B1, left = q.A1, q.B1, 0
+			break
+		}
+		hidden.A1, hidden.B1 = q.A0, q.B0
+		left -= rows
+	}
+	hidden.A1 -= left
+	hidden.B1 -= left
+	return hidden
+}
+
+// pushContext emits the context beside a fold. A quiet change in it gets padding, so the fold
+// sits level.
+func (d *Display) pushContext(m *Model, s Block) {
+	a, b := s.A0, s.B0
+	level := func(end int) {
+		for ; a < end; a, b = a+1, b+1 {
+			d.Left = append(d.Left, Line(a))
+			d.Right = append(d.Right, Line(b))
+		}
+	}
+	for _, q := range unevenChanges(m, s) {
+		level(q.A0)
+		d.unfolded(m, q.A0, q.A1, q.B0, q.B1)
+		d.padLastChange()
+		a, b = q.A1, q.B1
+	}
+	level(s.A1)
+}
+
+// unevenChanges are the quiet changes inside a stretch whose sides differ in length.
+func unevenChanges(m *Model, s Block) []Block {
+	return slices.Collect(it.Filter(slices.Values(m.Quiet), func(q Block) bool {
+		return q.A1-q.A0 != q.B1-q.B0 && q.A0 >= s.A0 && q.A1 <= s.A1 && q.B0 >= s.B0 && q.B1 <= s.B1
+	}))
 }
 
 // unfolded emits every line of an unchanged stretch, with each quiet change in it as a scroll
@@ -642,7 +704,7 @@ const keptAbove = 2
 func oldLine(m *Model, a0, b0, b int) (int, bool) {
 	shift := a0 - b0
 	for _, quiet := range m.Quiet {
-		if quiet.B0 < b0 || quiet.B0 > b {
+		if quiet.A0 < a0 || quiet.B0 < b0 || quiet.B0 > b {
 			continue
 		}
 		if b < quiet.B1 {
