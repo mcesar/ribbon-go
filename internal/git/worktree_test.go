@@ -44,14 +44,21 @@ func TestMatchesWorktreeFixtures(t *testing.T) {
 				t.Errorf("%s %q:\n got %.1500s\nwant %.1500s", what, args, got, want)
 			}
 		}
-		changes, err := Changes(args)
+		listing, err := List(args, true)
+		if err != nil {
+			check("changes", result("ok", toJSON(nil, top), err))
+			check("signature", result("ok", maskSignature(nil, top), err))
+			continue
+		}
+		changes, err := listing.Changes()
 		check("changes", result("ok", toJSON(changes, top), err))
-		untracked, err := Untracked(args)
-		check("untracked", result("ok", toJSON(untracked, top), err))
-		signature, err := Signature(args, true)
-		check("signature", result("ok", maskSignature(signature, top), err))
-		signature, err = Signature(args, false)
-		check("signature_tracked", result("ok", maskSignature(signature, top), err))
+		check("untracked", result("ok", toJSON(listing.Untracked(), top), nil))
+		check("signature", result("ok", maskSignature(listing.Signature(), top), nil))
+		listing, err = List(args, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		check("signature_tracked", result("ok", maskSignature(listing.Signature(), top), nil))
 	}
 	if worktree == 0 {
 		t.Error("no worktree cases")

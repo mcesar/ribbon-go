@@ -560,7 +560,35 @@ func source(options *Options) Source {
 	return SourceGit
 }
 
-func readPairs(options *Options) (_ []Pair, err error) {
+// readPairs gives both sides of each file, and the `signature` they had just before they were
+// read, so a change made while reading is not missed.
+func readPairs(options *Options) (_ []Pair, before string, err error) {
+	defer try.Handle(&err)
+	if source(options) == SourceGit {
+		// Git lists the changes once for both.
+		listing := try.E1(git.List(options.positional, options.Untracked))
+		before = string(listing.Signature())
+		changes := try.E1(listing.Changes())
+		if options.Untracked {
+			changes = append(changes, listing.Untracked()...)
+			slices.SortStableFunc(changes, func(a, b git.Change) int { return strings.Compare(a.NewName, b.NewName) })
+		}
+		return pairsOf(changes), before, nil
+	}
+	before = signature(options)
+	return try.E1(readOther(options)), before, nil
+}
+
+func pairsOf(changes []git.Change) []Pair {
+	pairs := make([]Pair, 0, len(changes))
+	for _, c := range changes {
+		pairs = append(pairs, Pair{oldName: c.OldName, newName: c.NewName, old: c.Old, new: c.New, path: c.Path})
+	}
+	return pairs
+}
+
+// readOther is readPairs for the sources other than `git diff`.
+func readOther(options *Options) (_ []Pair, err error) {
 	defer try.Handle(&err)
 	p := options.positional
 	// As GIT_EXTERNAL_DIFF, git runs us at the top of the work tree.
@@ -605,22 +633,7 @@ func readPairs(options *Options) (_ []Pair, err error) {
 		new := try.E1(read(p[1]))
 		return []Pair{{oldName: name(p[0]), newName: name(p[1]), old: old, new: new, path: p[1]}}, nil
 	}
-	var changes []git.Change
-	if options.browse {
-		changes = try.E1(git.Tracked(p))
-	} else {
-		changes = try.E1(git.Changes(p))
-	}
-	if options.Untracked && !options.browse {
-		untracked := try.E1(git.Untracked(p))
-		changes = append(changes, untracked...)
-		slices.SortStableFunc(changes, func(a, b git.Change) int { return strings.Compare(a.NewName, b.NewName) })
-	}
-	pairs := make([]Pair, 0, len(changes))
-	for _, c := range changes {
-		pairs = append(pairs, Pair{oldName: c.OldName, newName: c.NewName, old: c.Old, new: c.New, path: c.Path})
-	}
-	return pairs, nil
+	return pairsOf(try.E1(git.Tracked(p))), nil
 }
 
 // patchPairs gives both sides of each file in a patch. Full files come from git when its
@@ -812,11 +825,12 @@ type diffed struct {
 }
 
 // load reads the changed files and diffs them. `report` prints renames and binary files,
-// which only the first load does: later loads happen while the viewer is on screen.
-func load(options *Options, highlighter *highlight.Highlighter, report bool) (_ []diffed, err error) {
+// which only the first load does: later loads happen while the viewer is on screen. Also gives
+// the `signature` of the files when they were read.
+func load(options *Options, highlighter *highlight.Highlighter, report bool) (_ []diffed, before string, err error) {
 	defer try.Handle(&err)
 	// Read both sides now: git deletes its temporary files when this process exits.
-	pairs := try.E1(readPairs(options))
+	pairs, before := try.E2(readPairs(options))
 	// By the new name; a deleted file by its old one.
 	kept := slices.DeleteFunc(pairs, func(pair Pair) bool {
 		name := pair.newName
@@ -849,7 +863,7 @@ func load(options *Options, highlighter *highlight.Highlighter, report bool) (_ 
 			diffs = append(diffs, diffed{pair: pair, model: models[i]})
 		}
 	}
-	return diffs, nil
+	return diffs, before, nil
 }
 
 // parallelMap is `items.iter().map(f)` on all cores, in order. Each goroutine takes the next
@@ -890,11 +904,11 @@ func signature(options *Options) string {
 	case SourceExternal, SourcePatch:
 		return ""
 	case SourceGit:
-		b, err := git.Signature(p, options.Untracked)
+		listing, err := git.List(p, options.Untracked)
 		if err != nil {
 			return ""
 		}
-		return string(b)
+		return string(listing.Signature())
 	case SourceBrowse:
 		b, _ := git.TrackedSignature(p)
 		return string(b)
@@ -949,17 +963,16 @@ func spawnWatcher(options *Options, highlighter *highlight.Highlighter, interval
 	go func() {
 		for {
 			time.Sleep(interval)
-			now := signature(options)
-			if now == last {
+			if signature(options) == last {
 				continue
 			}
 			// A file caught in the middle of a save can fail to read: keep the old signature, so
 			// the next check tries again.
-			diffs, err := load(options, highlighter, false)
+			diffs, before, err := load(options, highlighter, false)
 			if err != nil {
 				continue
 			}
-			last = now
+			last = before
 			// The only sender: after the drop there is room, so the send does not block.
 			select {
 			case <-reloads:
@@ -1337,20 +1350,24 @@ func run() (_ int, err error) {
 			watch = options.watch
 		}
 	}
-	// Take the signature before reading, so a change made while reading is not missed.
-	var last string
-	if watch != nil {
-		last = signature(options)
-	}
-	diffs := try.E1(load(options, highlighter, true))
+	// The git commands of the settings do not need the files, so they run beside the reading.
+	var top string
+	var oldCommit, newCommit *string
+	var wg sync.WaitGroup
+	wg.Go(func() { top = topOrDot() })
+	wg.Go(func() { oldCommit = oldRevision(options) })
+	wg.Go(func() { newCommit = newRevision(options) })
+	diffs, last, loadErr := load(options, highlighter, true)
+	wg.Wait()
+	try.E(loadErr)
 	if len(diffs) == 0 && watch != nil && !options.browse {
 		fmt.Fprintln(os.Stderr, "ribbon: no changes; watching for changes (Ctrl-C to stop)")
 		for len(diffs) == 0 {
 			time.Sleep(*watch)
-			now := signature(options)
-			if now != last {
-				last = now
-				diffs, _ = load(options, highlighter, false)
+			if signature(options) != last {
+				if again, before, err := load(options, highlighter, false); err == nil {
+					diffs, last = again, before
+				}
 			}
 		}
 	}
@@ -1388,7 +1405,6 @@ func run() (_ int, err error) {
 		return 0, nil
 	}
 
-	top := topOrDot()
 	var reloads <-chan []ui.FileDiff
 	if watch != nil {
 		reloads = spawnWatcher(options.clone(), highlighter, *watch, last)
@@ -1398,7 +1414,7 @@ func run() (_ int, err error) {
 	if s := source(options); s != SourcePatch && s != SourceExternal {
 		again := options.clone()
 		loadAgain = func() ([]ui.FileDiff, error) {
-			diffs, err := load(again, highlighter, false)
+			diffs, _, err := load(again, highlighter, false)
 			if err != nil {
 				return nil, err
 			}
@@ -1453,8 +1469,8 @@ func run() (_ int, err error) {
 		Checks:       checks,
 		PullRequest:  pullRequest,
 		Moved:        options.Moved,
-		OldRevision:  oldRevision(options),
-		NewRevision:  newRevision(options),
+		OldRevision:  oldCommit,
+		NewRevision:  newCommit,
 		Compared:     compared,
 		RecentDays:   uint64(options.RecentDays),
 		Coverage:     coverageFile,

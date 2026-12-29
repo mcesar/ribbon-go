@@ -76,7 +76,11 @@ func TestMatchesFixtures(t *testing.T) {
 		switch fixture.Field[string](t, c, "kind") {
 		case "changes":
 			args := fixture.Field[[]string](t, c, "args")
-			changes, err := Changes(args)
+			var changes []Change
+			listing, err := List(args, false)
+			if err == nil {
+				changes, err = listing.Changes()
+			}
 			if got := result("changes", toJSON(changes, top), err); !fixture.Equal(got, c["result"]) {
 				t.Errorf("changes %q:\n got %.1500s\nwant %.1500s", args, got, c["result"])
 			}

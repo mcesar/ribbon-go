@@ -4,6 +4,7 @@ package git
 
 import (
 	"bytes"
+	"cmp"
 	"errors"
 	"fmt"
 	"os"
@@ -12,6 +13,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/samber/lo/it"
@@ -153,38 +155,49 @@ func Stamp(path string) string {
 	return fmt.Sprintf("%d:%d", nanos, info.Size())
 }
 
-// Signature is something that changes whenever `Changes(args)` (and `Untracked(args)`) would:
-// git's list of changed files, plus the time and size of each working-tree file in it.
-// Editing a file that is already changed does not change git's list, so the times are
-// needed too.
-func Signature(args []string, withUntracked bool) ([]byte, error) {
-	root, err := TopLevel()
-	if err != nil {
+// Listing is what git lists for `git diff <args>`, before any file is read.
+type Listing struct {
+	root string
+	// raw is the `git diff --raw` output.
+	raw       []byte
+	untracked []string
+}
+
+// List asks git which files changed. The commands do not need each other, so they run together.
+func List(args []string, withUntracked bool) (*Listing, error) {
+	var l Listing
+	var rootErr, rawErr, untrackedErr error
+	var wg sync.WaitGroup
+	wg.Go(func() { l.root, rootErr = TopLevel() })
+	wg.Go(func() { l.raw, rawErr = rawDiff(args) })
+	if withUntracked {
+		wg.Go(func() { l.untracked, untrackedErr = untrackedNames(args) })
+	}
+	wg.Wait()
+	// With more than one failure, the same one is always told.
+	if err := cmp.Or(rootErr, rawErr, untrackedErr); err != nil {
 		return nil, err
 	}
-	raw, err := rawDiff(args)
-	if err != nil {
-		return nil, err
-	}
-	signature := append([]byte(nil), raw...)
+	return &l, nil
+}
+
+// Signature is something that changes whenever the files would: git's list of changed files,
+// plus the time and size of each working-tree file in it. Editing a file that is already
+// changed does not change git's list, so the times are needed too.
+func (l *Listing) Signature() []byte {
+	signature := slices.Clone(l.raw)
 	stampPath := func(path string) {
-		signature = append(signature, fmt.Sprintf("\x00%s=%s", path, Stamp(filepath.Join(root, path)))...)
+		signature = append(signature, fmt.Sprintf("\x00%s=%s", path, Stamp(filepath.Join(l.root, path)))...)
 	}
-	for _, e := range parseRaw(raw) {
+	for _, e := range parseRaw(l.raw) {
 		if e.newID == zero {
 			stampPath(e.newPath)
 		}
 	}
-	if withUntracked {
-		names, err := untrackedNames(args)
-		if err != nil {
-			return nil, err
-		}
-		for _, name := range names {
-			stampPath(name)
-		}
+	for _, name := range l.untracked {
+		stampPath(name)
 	}
-	return signature, nil
+	return signature
 }
 
 // IsFile is true when path is a regular file, after symlinks.
@@ -193,17 +206,10 @@ func IsFile(path string) bool {
 	return err == nil && info.Mode().IsRegular()
 }
 
-// Changes are the changed files for `git diff <args>`, with both versions read into memory.
-func Changes(args []string) ([]Change, error) {
-	root, err := TopLevel()
-	if err != nil {
-		return nil, err
-	}
-	raw, err := rawDiff(args)
-	if err != nil {
-		return nil, err
-	}
-	entries := slices.Collect(it.Filter(slices.Values(parseRaw(raw)), func(e entry) bool {
+// Changes are the changed files, with both versions read into memory.
+func (l *Listing) Changes() ([]Change, error) {
+	root := l.root
+	entries := slices.Collect(it.Filter(slices.Values(parseRaw(l.raw)), func(e entry) bool {
 		return e.oldMode != submoduleMode && e.newMode != submoduleMode
 	}))
 
@@ -287,31 +293,23 @@ func worktreeAndPathspecs(args []string) (bool, []string) {
 	return !indexOnly && revisions <= 1, pathspecs
 }
 
-// Untracked are the untracked files that are not ignored, as new files, for a
-// `git diff <args>` that compares with the working tree. Other comparisons get none. The
-// same pathspecs apply.
-func Untracked(args []string) ([]Change, error) {
-	root, err := TopLevel()
-	if err != nil {
-		return nil, err
-	}
-	names, err := untrackedNames(args)
-	if err != nil {
-		return nil, err
-	}
+// Untracked are the untracked files, as new files.
+func (l *Listing) Untracked() []Change {
 	var changes []Change
-	for _, name := range names {
-		data, err := os.ReadFile(filepath.Join(root, name))
+	for _, name := range l.untracked {
+		path := filepath.Join(l.root, name)
+		data, err := os.ReadFile(path)
 		if err != nil {
 			continue
 		}
-		changes = append(changes, Change{OldName: name, NewName: name, Old: []byte{}, New: data, Path: filepath.Join(root, name)})
+		changes = append(changes, Change{OldName: name, NewName: name, Old: []byte{}, New: data, Path: path})
 	}
-	return changes, nil
+	return changes
 }
 
 // untrackedNames are the untracked, not ignored paths from the top of the repository, when
-// `git diff <args>` compares with the working tree.
+// `git diff <args>` compares with the working tree. Other comparisons get none. The same
+// pathspecs apply.
 func untrackedNames(args []string) ([]string, error) {
 	worktree, pathspecs := worktreeAndPathspecs(args)
 	if !worktree {
