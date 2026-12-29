@@ -132,3 +132,7 @@ go test ./...
 ```
 
 The `parity` folder has scenarios that compare ribbon-go with the Rust ribbon.
+
+## License
+
+MIT. See [LICENSE](LICENSE).
